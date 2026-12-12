@@ -452,6 +452,33 @@ impl Parser<'_> {
             }
             return Ok(Item::ExternBlock(self.extern_block(start)?));
         }
+        if self.eat_word("enum") {
+            if let Some(attr) = attrs.first() {
+                return Err(Diagnostic::unsupported(attr.span, "enum attributes"));
+            }
+            let name = self.ident()?;
+            if !self.eat(TokenKind::OpenBrace) {
+                return self.unsupported("generic enums and where clauses");
+            }
+            let mut variants = Vec::new();
+            while !self.at(TokenKind::CloseBrace) {
+                if self.at(TokenKind::Pound) {
+                    return self.unsupported("variant attributes");
+                }
+                variants.push(self.ident()?);
+                if self.at(TokenKind::OpenParen) || self.at(TokenKind::OpenBrace) || self.at(TokenKind::Eq) {
+                    return self.unsupported("variant payloads and explicit discriminants");
+                }
+                if !self.eat(TokenKind::Comma) {
+                    break;
+                }
+            }
+            self.expect(TokenKind::CloseBrace, "`}`")?;
+            if variants.is_empty() {
+                return self.unsupported("empty enums");
+            }
+            return Ok(Item::Enum { name, variants });
+        }
         if self.at_word("struct") {
             if let Some(attr) = attrs.first() {
                 return Err(Diagnostic::unsupported(
@@ -463,7 +490,6 @@ impl Parser<'_> {
         }
         let unsupported = [
             ("unsafe", "`unsafe` functions, traits and impls"),
-            ("enum", "enums"),
             ("union", "unions"),
             ("use", "`use` declarations"),
             ("mod", "modules"),
@@ -943,6 +969,7 @@ impl Parser<'_> {
             ExprKind::Int(_)
             | ExprKind::Bool(_)
             | ExprKind::Unit
+            | ExprKind::Variant(_, _)
             | ExprKind::Name(_)
             | ExprKind::Continue
             | ExprKind::Break(None)
@@ -955,6 +982,9 @@ impl Parser<'_> {
             | ExprKind::Return(Some(inner)) => expr(inner),
             ExprKind::Binary(_, lhs, rhs) | ExprKind::Assign(lhs, rhs) | ExprKind::AssignOp(_, lhs, rhs) => {
                 expr(lhs).max(expr(rhs))
+            }
+            ExprKind::Match(value, arms) => {
+                arms.iter().map(|arm| expr(&arm.body)).fold(expr(value), u32::max)
             }
             ExprKind::Call(callee, args) => args.iter().map(expr).fold(expr(callee), u32::max),
             ExprKind::StructLit(_, fields) => {
@@ -989,7 +1019,9 @@ impl Parser<'_> {
     /// Whether the next expression is one that ends a statement by itself, without a `;`.
     fn at_block_like(&self) -> bool {
         self.at(TokenKind::OpenBrace)
-            || ["if", "while", "loop"].iter().any(|word| self.at_word(word))
+            || ["if", "while", "loop", "match"]
+                .iter()
+                .any(|word| self.at_word(word))
             || (self.at_word("unsafe")
                 && self
                     .peek_at(1)
@@ -1009,6 +1041,46 @@ impl Parser<'_> {
         if self.eat_word("unsafe") {
             let block = self.block()?;
             return Ok(self.push(ExprKind::Unsafe(block), self.span_from(start)));
+        }
+        if self.eat_word("match") {
+            let value = self.condition()?;
+            self.expect(TokenKind::OpenBrace, "an opening brace")?;
+            let outer = std::mem::take(&mut self.in_condition);
+            let mut arms = Vec::new();
+            while !self.at(TokenKind::CloseBrace) {
+                let pattern = if self.eat_word("_") {
+                    None
+                } else {
+                    if !self.at(TokenKind::Ident) || KEYWORDS.contains(&self.text(self.peek().unwrap())) {
+                        return self.unsupported("patterns other than enum variants and _");
+                    }
+                    let name = self.ident()?;
+                    if !self.at_joined(&[TokenKind::Colon, TokenKind::Colon]) {
+                        return self.unsupported("unqualified patterns");
+                    }
+                    self.bump();
+                    self.bump();
+                    Some((name, self.ident()?))
+                };
+                if !self.at_joined(&[TokenKind::Eq, TokenKind::Gt]) {
+                    return self.unsupported("complex patterns and guards");
+                }
+                self.bump();
+                self.bump();
+                let block_like = self.at_block_like();
+                let body = if block_like {
+                    self.block_like()?
+                } else {
+                    self.expr()?
+                };
+                arms.push(MatchArm { pattern, body });
+                if !self.eat(TokenKind::Comma) && !block_like && !self.at(TokenKind::CloseBrace) {
+                    return self.unsupported("match arms without separating commas");
+                }
+            }
+            self.bump();
+            self.in_condition = outer;
+            return Ok(self.push(ExprKind::Match(value, arms), self.span_from(start)));
         }
         if self.eat_word("if") {
             let cond = self.condition()?;
@@ -1341,7 +1413,6 @@ impl Parser<'_> {
     fn word_expr(&mut self, tok: Tok) -> Parsed<ExprId> {
         let start = tok.span;
         let unsupported = [
-            ("match", "`match`"),
             ("for", "`for` loops"),
             ("async", "`async` blocks"),
             ("move", "closures"),
@@ -1368,7 +1439,7 @@ impl Parser<'_> {
                 self.bump();
                 Ok(self.push(ExprKind::Bool(value), start))
             }
-            "if" | "while" | "loop" => self.block_like(),
+            "if" | "while" | "loop" | "match" => self.block_like(),
             "unsafe" => {
                 if !self
                     .peek_at(1)
@@ -1423,7 +1494,19 @@ impl Parser<'_> {
                 }
                 let name = self.ident()?;
                 if self.at_joined(&[TokenKind::Colon, TokenKind::Colon]) {
-                    return self.unsupported("paths with `::`");
+                    self.bump();
+                    self.bump();
+                    if !self.at(TokenKind::Ident) {
+                        return self.unsupported("generic paths");
+                    }
+                    let variant = self.ident()?;
+                    if self.at(TokenKind::Colon)
+                        || self.at(TokenKind::Bang)
+                        || (!self.in_condition && self.at(TokenKind::OpenBrace))
+                    {
+                        return self.unsupported("long paths, macros and braced variants");
+                    }
+                    return Ok(self.push(ExprKind::Variant(name, variant), self.span_from(start)));
                 }
                 if self.at(TokenKind::Bang) && !self.at_joined(&[TokenKind::Bang, TokenKind::Eq]) {
                     return self.unsupported("macros");

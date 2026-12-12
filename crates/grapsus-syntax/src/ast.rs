@@ -56,6 +56,17 @@ pub enum Item {
     ExternBlock(ExternBlock),
     /// `struct Name { field: Type, ... }`.
     Struct(StructItem),
+    Enum {
+        name: Ident,
+        variants: Vec<Ident>,
+    },
+}
+
+#[derive(Debug)]
+pub struct MatchArm {
+    /// None denotes the wildcard.
+    pub pattern: Option<(Ident, Ident)>,
+    pub body: ExprId,
 }
 
 /// A struct with named fields. Tuple structs, unit structs and generic structs are refused by
@@ -202,6 +213,8 @@ pub enum ExprKind {
     Call(ExprId, Vec<ExprId>),
     /// `Name { field: value, ... }`, fields in the order written.
     StructLit(Ident, Vec<FieldInit>),
+    Variant(Ident, Ident),
+    Match(ExprId, Vec<MatchArm>),
     /// `value.field`.
     Field(ExprId, Ident),
     Paren(ExprId),

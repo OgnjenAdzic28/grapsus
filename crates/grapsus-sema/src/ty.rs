@@ -89,6 +89,8 @@ pub enum Ty {
     /// `!`: the type of an expression that never produces a value.
     Never,
     Struct(StructId),
+    /// Index of the declaration in Ast::items.
+    Enum(usize),
 }
 
 /// Names a type that is not a struct. A struct's name lives in the program, so messages ask the
@@ -100,6 +102,7 @@ impl fmt::Display for Ty {
             Ty::Bool => f.write_str("bool"),
             Ty::Unit => f.write_str("()"),
             Ty::Never => f.write_str("!"),
+            Ty::Enum(id) => write!(f, "enum #{id}"),
             Ty::Struct(id) => write!(f, "struct #{}", id.0),
         }
     }

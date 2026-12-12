@@ -65,6 +65,53 @@ fn cases() -> Vec<(Verdict, String)> {
     let mut add =
         |verdict, sources: &[String]| cases.extend(sources.iter().map(|source| (verdict, source.clone())));
 
+    let enums = |source: &str| items(&format!("enum E {{ A, B }} {source}"));
+    add(
+        Accept,
+        &[
+            "MAIN { let e=E::A; match e { E::B=>1,E::A=>2 }; match e { E::A=>3,_=>4 } }",
+            "MAIN { let e=E::A; let q=e; match e { _=>0 } }",
+            "fn f(mut A:E) { match A { E::A=>{} E::B=>{} } }",
+            "enum S { Only } fn f(s:S) { let q=s; match s { S::Only=>() } }",
+            "fn f(e:E)->E { match e { E::A=>return E::B, _=>E::A } }",
+            "MAIN { let mut e=E::A; let q=e; e=E::B; match e { E::A=>1, E::B=>2 } }",
+            "struct S { e:E } fn f(s:S)->S { match s.e { E::A=>(),_=>() }; s }",
+        ]
+        .map(enums),
+    );
+    add(
+        Invalid,
+        &[
+            "fn f(A:E) {}",
+            "fn f(e:E){let A=e;}",
+            "enum F { A,A }",
+            "struct E {}",
+            "MAIN { match E::A { E::A=>0 } }",
+            "MAIN { match E::A {} }",
+            "enum F { A } MAIN { match E::A { F::A=>1,_=>0 } }",
+            "MAIN { match E::A { E::A=>true,_=>0 } }",
+            "MAIN { let e=E::A; let q=e; match e { E::A=>1,_=>0 } }",
+            "MAIN { let e=E::A; let q=e; let z=e; 0 }",
+            "MAIN { let e=E::A; e=E::B; 0 }",
+            "MAIN { let e=E::A; if e==E::B {1}else{0} }",
+            "fn f(e:E,v:E){match e { E::A=>{let q=v;},_=>() }; let z=v; }",
+        ]
+        .map(enums),
+    );
+    add(
+        Unsupported,
+        &[
+            "enum F { A=1 }",
+            "enum F {}",
+            "enum F { A{x:i32} }",
+            "MAIN { E::A as i32 }",
+            "MAIN { match E::A { E::A if true=>1,_=>2 } }",
+            "MAIN { match E::A { E::A=>1,E::A=>2,_=>3 } }",
+            "MAIN { match E::A { E::A | E::B=>0 } }",
+        ]
+        .map(enums),
+    );
+
     add(
         Accept,
         &[
@@ -432,7 +479,7 @@ fn cases() -> Vec<(Verdict, String)> {
         Unsupported,
         &[
             "struct S;",
-            "enum E { A }",
+            "enum E { A(i32) }",
             "use core::mem;",
             "const X: i32 = 1;",
             "static X: i32 = 1;",

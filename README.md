@@ -13,7 +13,7 @@ The work is a ladder of ten rungs, from lexing to building large projects
 |---|---|
 | 0. Lexing | **Not done, though I said it was.** Grapsus's lexer matches a published copy of `rustc`'s lexer on 35,285 real files and 20 million generated inputs. That copy is newer than the `rustc` 1.100 Grapsus targets, and the two differ: Grapsus accepts some identifiers 1.100 rejects (it uses Unicode 18 tables, 1.100 uses Unicode 17), treats emoji in lifetimes and character literals differently, and does not lex frontmatter. Which lexer to match is an open decision. |
 | 1. First native programs | Done, for arm64 macOS. `grapsus build` turns programs in the subset below into executables. On 86 programs written to probe specific behavior and 1,000 generated ones, the executable prints the same and exits the same as the one `rustc` builds. |
-| 2. Structs, enums, references, borrow checking | Started. Structs with named fields work, with the rule that a moved value is not used again. Enums, `match`, tuples, arrays, references and the borrow checker do not exist yet. |
+| 2. Structs, enums, references, borrow checking | Started. Structs with named fields work, with the rule that a moved value is not used again. Enums with unit variants and exhaustive `match` work. Variant payloads, tuples, arrays, references and the borrow checker do not exist yet. |
 | 3 to 9. Traits, generics, the standard library, real projects, speed | Not started. |
 
 ### What Grapsus compiles today
@@ -22,8 +22,9 @@ Edition 2024 programs that are `#![no_std]` and `#![no_main]`, made of functions
 types up to 64 bits, `bool`, `()` and `!`, with arithmetic, comparison and logical operators,
 casts, `let`, assignment, blocks, `if`, `while`, `loop`, `break`, `continue`, `return`, calls, and
 C functions declared in `unsafe extern "C"` blocks, and structs with named fields: struct
-literals, field access, field assignment, and structs passed to and returned from functions. No
-enums, no references, no strings, no standard library: still nothing a real program is made of. Everything outside the subset is refused
+literals, field access, field assignment, and structs passed to and returned from functions. It also builds
+enums such as `enum State { Ready, Busy }` and matches qualified variants such as `State::Ready`
+or a final wildcard. No references, no strings, no standard library: still nothing a real program is made of. Everything outside the subset is refused
 with a message that says it is not supported yet, which is a different message from the one for
 a program that is wrong.
 
@@ -33,12 +34,13 @@ optimization, and a panic aborts. The generated code is not optimized at all.
 Rules enforced for that subset: names resolve, types match, integer literals fit their type,
 `unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop, a
 variable that is not `mut` is not assigned to again or in part, struct literals name every field
-once, and a struct that has been moved out of a variable is not used again until the variable is
-given a new value. On 786 test programs Grapsus accepts and rejects exactly what `rustc` does.
+once, and matches cover every variant. Moving a struct or enum out of a variable prevents
+reading it until the variable gets a new value. Testing its variant does not move it.
 
 Refused as not supported yet, though valid: names from the prelude such as `Some` and `drop`,
+empty enums, explicit discriminants, enum casts, guards, redundant arms, patterns that bind names,
 names with characters outside ASCII, tuple and unit structs, `derive`, moving a struct out of a
-field of a variable, struct update syntax `..`, structs passed to or from C functions, and
+field of a variable, struct update syntax `..`, structs or enums passed to or from C functions, and
 functions whose parameters or result hold more than 8 scalar values, and structs nested more
 than 64 deep.
 
