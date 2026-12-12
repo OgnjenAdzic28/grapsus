@@ -219,3 +219,15 @@ weaker than I described, and one real difference from rustc.
   emitted after the block that reads it, with an unused result written in between) to get a
   unit test and a program that fail without that line. The generated programs alone would not
   have found it.
+
+## 2026-12-12: the last two findings from the code generator review
+
+- `grapsus build x.rs -o x.rs` replaced the source with the executable. rustc refuses that.
+  Grapsus now refuses when the output is the input file, however it is spelled or linked
+  (compared by device and inode), with exit status 2.
+- Refusing a function with tens of thousands of variables took time that grew with the square
+  of their number: every name lookup walked the whole scope, and lowering searched the list of
+  variables for every operand. Both are now constant-time lookups. Instructions retired by
+  `grapsus check` (release build, owner's Mac, one run each) for 10,000 / 20,000 / 40,000
+  variables: before 568M / 1,879M / 6,930M, after 179M / 303M / 580M.
+- With this, all five findings of the second review of #12 are fixed.
