@@ -465,13 +465,15 @@ fn signature_types(
         }
         types.push(ty);
     }
+    let ret_ty = ret;
     let ret = match ret {
         Some(ty) => resolve_ty(src, structs, ty)?,
         None => Ty::Unit,
     };
     if c_abi && matches!(ret, Ty::Struct(_)) {
+        let span = ret_ty.as_ref().map_or(Span::new(0, 0), |ty| ty.span);
         return Err(Diagnostic::unsupported(
-            Span::new(0, 0),
+            span,
             "passing a struct to or from a C function",
         ));
     }

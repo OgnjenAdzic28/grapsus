@@ -18,6 +18,11 @@ use crate::{
 /// would need the stack, which the code generator does not do yet.
 const MAX_REGISTERS: usize = 8;
 
+/// The most scalars one struct may hold. Nesting can make the count grow exponentially
+/// (`struct A2 { a: A1, b: A1 }` and so on), so it is counted and checked before anything builds
+/// the list. A function cannot hold more than this in its stack frame anyway.
+const MAX_STRUCT_SCALARS: u64 = 4096;
+
 /// A value as the code computes it: one operand per scalar of its type. Empty for `()`, and for
 /// the "value" of an expression of type `!`, which is only ever seen by code that cannot run.
 type Value = Vec<Operand>;
@@ -29,6 +34,7 @@ type Value = Vec<Operand>;
 /// generator cannot do yet.
 pub fn lower(checked: &Checked<'_>) -> Result<Program, Diagnostic> {
     grapsus_syntax::on_deep_stack(|| {
+        check_struct_sizes(checked)?;
         let mut fns = Vec::new();
         for (index, def) in checked.fns.iter().enumerate() {
             let name = def.name.span.text(checked.src).to_string();
@@ -68,6 +74,40 @@ pub fn lower(checked: &Checked<'_>) -> Result<Program, Diagnostic> {
             panic_handler: checked.panic_handler.0 as usize,
         })
     })
+}
+
+/// Refuses a struct with more scalars than [`MAX_STRUCT_SCALARS`], counting without building
+/// anything.
+fn check_struct_sizes(checked: &Checked<'_>) -> Result<(), Diagnostic> {
+    fn count(checked: &Checked<'_>, ty: Ty, memo: &mut Vec<Option<u64>>) -> u64 {
+        match ty {
+            Ty::Int(_) | Ty::Bool => 1,
+            Ty::Unit | Ty::Never => 0,
+            Ty::Struct(id) => {
+                if let Some(known) = memo[id.0 as usize] {
+                    return known;
+                }
+                let total = checked.structs[id.0 as usize]
+                    .fields
+                    .iter()
+                    .fold(0u64, |total, (_, field)| {
+                        total.saturating_add(count(checked, *field, memo))
+                    });
+                memo[id.0 as usize] = Some(total);
+                total
+            }
+        }
+    }
+    let mut memo = vec![None; checked.structs.len()];
+    for (index, def) in checked.structs.iter().enumerate() {
+        if count(checked, Ty::Struct(StructId(index as u32)), &mut memo) > MAX_STRUCT_SCALARS {
+            return Err(Diagnostic::unsupported(
+                def.name.span,
+                format!("a struct holding more than {MAX_STRUCT_SCALARS} scalar values"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The scalar types a value of `ty` is made of, in order.
@@ -286,8 +326,10 @@ impl<'p, 'a> Lowerer<'p, 'a> {
     /// is not read, moved or assigned in part until it gets a whole new value. A use counts if
     /// the variable *may* have been moved on some path to it. Judged on reachable code only.
     fn check_moves(&self, locals: &[grapsus_sema::Local], reachable: &[bool]) -> Result<(), Diagnostic> {
+        // Only a struct can be moved; everything else is copied. A function without struct
+        // variables has nothing to check.
         let count = locals.len();
-        if count == 0 {
+        if !locals.iter().any(|local| matches!(local.ty, Ty::Struct(_))) {
             return Ok(());
         }
         // Which variables may have been moved when each block starts, worked out forwards

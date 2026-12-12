@@ -887,6 +887,16 @@ fn cases() -> Vec<(Verdict, String)> {
     // rustc 1.100 accepts this program, though in another it calls a field of type `!`
     // experimental. See check.rs.
     add(Unsupported, &["struct P { x: ! } MAIN { 0 }"].map(items));
+    // Nesting doubles the size at every level: 2^40 scalars. Refused, not built.
+    add(
+        Unsupported,
+        &[items(&format!(
+            "struct A0 {{ x: i32 }} {} fn f(p: A40) {{}}",
+            (1..=40)
+                .map(|i| format!("struct A{i} {{ a: A{}, b: A{} }}", i - 1, i - 1))
+                .collect::<String>()
+        ))],
+    );
 
     // Structs, and the rule that a moved value is not used again (rung 2a). Verdicts probed
     // against rustc first. rustc reports some of these as errors where Grapsus says it does not
