@@ -121,7 +121,7 @@ borrow checker needs), and a development build translates that graph to machine 
 with no optimizer. The first target is `aarch64-apple-darwin`, Hush's platform and the owner's.
 `x86_64-unknown-linux-gnu` follows, since that is what most CI runs on.
 
-The same graph is run directly by an interpreter. Rust requires one anyway for `const`
+The same graph will be run directly by an interpreter (not built yet). Rust requires one anyway for `const`
 evaluation, and it gives a second implementation to check the code generator against.
 
 How release builds reach LLVM is not decided yet and does not block anything.
@@ -150,7 +150,7 @@ test dependency only. Parsing, type checking and borrow checking are measured by
 | Rung | Reached when |
 |---|---|
 | 0, reached | Every Rust source file in Hush, its dependencies and the standard library lexes to the same tokens as `rustc`'s lexer |
-| 1, front end done | `no_std` programs with integers, booleans, functions and control flow build to native executables that behave as `rustc`'s do |
+| 1, reached on arm64 macOS | `no_std` programs with integers, booleans, functions and control flow build to native executables that behave as `rustc`'s do |
 | 2 | Structs, enums, `match`, tuples, arrays, references, with borrow checking enforced |
 | 3 | Traits, generics, closures, `macro_rules!`, modules across files |
 | 4 | `core` compiles and its own tests pass |

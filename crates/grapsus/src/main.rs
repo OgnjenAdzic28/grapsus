@@ -1,18 +1,23 @@
 //! The `grapsus` command.
 //!
-//! Today it can check a program written in the small subset Grapsus understands. It cannot
-//! produce an executable yet; see the README for where the work stands.
+//! Today it compiles programs written in the small subset Grapsus understands; see the README
+//! for what that is and for where the work stands.
 
-use std::process::ExitCode;
+use std::path::Path;
+use std::process::{Command, ExitCode};
 
 use grapsus_syntax::diagnostic::Reason;
 
 const USAGE: &str = "\
-usage: grapsus check --edition 2024 <file.rs>
+usage: grapsus build --edition 2024 <file.rs> -o <output>
+       grapsus check --edition 2024 <file.rs>
        grapsus --version
 
-`check` parses and type-checks one file. Exit status: 0 the program is accepted, 1 it breaks a
-rule of Rust, 3 it uses something Grapsus does not support yet, 2 the command line is wrong.";
+`build` compiles one file to an executable for arm64 macOS. `check` stops after type checking.
+Both build as a development build: arithmetic is checked for overflow, and a panic aborts.
+
+Exit status: 0 success, 1 the program breaks a rule of Rust, 3 it uses something Grapsus does not
+support yet, 2 the command could not run (bad arguments, unreadable file, linker failure).";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,8 +27,9 @@ fn main() -> ExitCode {
             println!("grapsus {}", env!("CARGO_PKG_VERSION"));
             ExitCode::SUCCESS
         }
-        ["check", "--edition", edition, path] | ["check", path, "--edition", edition] => check(edition, path),
-        ["check", _] => usage_error("pass `--edition 2024`: Grapsus does not assume an edition"),
+        ["check", "--edition", edition, path] => run(edition, path, None),
+        ["build", "--edition", edition, path, "-o", output] => run(edition, path, Some(output)),
+        ["check" | "build", ..] => usage_error("expected the arguments in the order shown"),
         _ => usage_error("unrecognized arguments"),
     }
 }
@@ -33,7 +39,7 @@ fn usage_error(problem: &str) -> ExitCode {
     ExitCode::from(2)
 }
 
-fn check(edition: &str, path: &str) -> ExitCode {
+fn run(edition: &str, path: &str, output: Option<&str>) -> ExitCode {
     if edition != "2024" {
         eprintln!("grapsus: not supported yet: edition {edition}. Only edition 2024 is.");
         return ExitCode::from(3);
@@ -45,16 +51,48 @@ fn check(edition: &str, path: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let result =
-        grapsus_syntax::parser::parse(&src).and_then(|ast| grapsus_sema::check(&src, &ast).map(drop));
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
+    let object = match grapsus::compile(&src) {
+        Ok(object) => object,
         Err(diagnostic) => {
             eprintln!("{}", diagnostic.render(path, &src));
-            match diagnostic.reason {
+            return match diagnostic.reason {
                 Reason::Invalid => ExitCode::from(1),
                 Reason::Unsupported => ExitCode::from(3),
-            }
+            };
         }
+    };
+    match output {
+        None => ExitCode::SUCCESS,
+        Some(output) => match link(&object, Path::new(output)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(problem) => {
+                eprintln!("grapsus: {problem}");
+                ExitCode::from(2)
+            }
+        },
     }
+}
+
+/// Hands the object file to the system linker, which adds the C library and signs the result.
+fn link(object: &[u8], output: &Path) -> Result<(), String> {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return Err("linking is only supported on arm64 macOS, the one target so far".to_string());
+    }
+    let object_path = output.with_extension("grapsus.o");
+    std::fs::write(&object_path, object)
+        .map_err(|error| format!("cannot write {}: {error}", object_path.display()))?;
+    let result = Command::new("cc")
+        .arg(&object_path)
+        .arg("-o")
+        .arg(output)
+        .output();
+    let _ = std::fs::remove_file(&object_path);
+    let result = result.map_err(|error| format!("cannot run the linker `cc`: {error}"))?;
+    if !result.status.success() {
+        return Err(format!(
+            "the linker failed:\n{}",
+            String::from_utf8_lossy(&result.stderr).trim_end()
+        ));
+    }
+    Ok(())
 }

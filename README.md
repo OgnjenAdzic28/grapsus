@@ -2,8 +2,9 @@
 
 A Rust compiler built for sub-second rebuilds.
 
-**Status: nothing compiles yet.** Grapsus cannot produce an executable today, and I have no speed
-numbers to show. I will not claim any until they can be reproduced by someone else.
+**Status: Grapsus compiles a very small subset of Rust.** It cannot compile a real program,
+and I have no speed numbers to show. I will not claim any until they can be reproduced by someone
+else.
 
 The work is a ladder of ten rungs, from lexing to building large projects
 ([docs/design.md](docs/design.md)). Where it stands:
@@ -11,31 +12,35 @@ The work is a ladder of ten rungs, from lexing to building large projects
 | Rung | State |
 |---|---|
 | 0. Lexing | Done. Grapsus splits source into the same tokens as `rustc`'s lexer on every file tried: the standard library, the first target project with all its dependencies, and `rustc`'s own tests (35,279 files), plus 20 million generated inputs. |
-| 1. First native programs | Half done. `grapsus check` parses and type-checks a small subset and gives the same verdict as `rustc` on 621 test programs. There is no code generator yet. |
-| 2 to 9. More of the language, borrow checking, the standard library, real projects, speed | Not started. |
+| 1. First native programs | Done, for arm64 macOS. `grapsus build` turns programs in the subset below into executables. On 86 programs written to probe specific behavior and 1,000 generated ones, the executable prints the same and exits the same as the one `rustc` builds. |
+| 2 to 9. Structs, enums, references, borrow checking, traits, the standard library, real projects, speed | Not started. |
 
-### What `grapsus check` accepts
+### What Grapsus compiles today
 
 Edition 2024 programs that are `#![no_std]` and `#![no_main]`, made of functions over the integer
 types up to 64 bits, `bool`, `()` and `!`, with arithmetic, comparison and logical operators,
 casts, `let`, assignment, blocks, `if`, `while`, `loop`, `break`, `continue`, `return`, calls, and
-C functions declared in `unsafe extern "C"` blocks. Everything else is refused with a message
-that says it is not supported yet, which is a different message from the one for a program that
-is wrong.
+C functions declared in `unsafe extern "C"` blocks. No structs, no references, no strings, no
+standard library: nothing a real program is made of. Everything outside the subset is refused
+with a message that says it is not supported yet, which is a different message from the one for
+a program that is wrong.
+
+Builds are development builds: arithmetic is checked for overflow as `rustc` checks it without
+optimization, and a panic aborts. The generated code is not optimized at all.
 
 Rules enforced for that subset: names resolve, types match, integer literals fit their type,
-`unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop.
+`unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop, and a
+variable that is not `mut` is assigned once. On 643 test programs Grapsus accepts and rejects
+exactly what `rustc` does.
 
 Refused as not supported yet, though valid: names from the prelude such as `Some` and `drop`,
 and names with characters outside ASCII.
 
-Rules **not** enforced yet, so Grapsus accepts some programs `rustc` rejects:
+One rule is **not** enforced, so Grapsus accepts some programs `rustc` rejects: the lints that
+`rustc` treats as errors for arithmetic certain to fail, such as `255u8 + 1` or `1 / 0`. Grapsus
+compiles these and they panic when run. They are in the test suite as known gaps.
 
-- Assigning to a variable that was not declared `mut`.
-- The lints that `rustc` treats as errors for arithmetic certain to fail, such as `255u8 + 1`
-  or `1 / 0`.
-
-Both are in the test suite as known gaps, so they cannot be forgotten.
+There is no borrow checker, because the subset has nothing to borrow.
 
 Also here: how long the regular Rust compiler takes on the first target project and what
 compiling it requires ([docs/baseline-hush.md](docs/baseline-hush.md)), and a record of what was
@@ -72,7 +77,8 @@ You need [rustup](https://rustup.rs). It installs the compiler pinned in `rust-t
 
 ```sh
 cargo build
-cargo run -- check --edition 2024 program.rs
+cargo run -- build --edition 2024 program.rs -o program    # arm64 macOS only
+cargo run -- check --edition 2024 program.rs               # anywhere
 ```
 
 ## Contributing
