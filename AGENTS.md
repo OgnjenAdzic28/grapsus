@@ -18,8 +18,13 @@ targets, the non-goals and the rules for speed claims.
 
 ## Layout
 
-- `crates/grapsus`: the `grapsus` command. Nothing else exists yet. New crates go under `crates/`
-  and inherit package fields and lints from the workspace `Cargo.toml`.
+- `crates/grapsus`: the `grapsus` command. It does nothing yet.
+- `crates/grapsus-syntax`: the lexer, tested against `rustc`'s. The parser goes here.
+- New crates go under `crates/` and inherit package fields and lints from the workspace
+  `Cargo.toml`.
 - `docs/goals.md`: targets and measurement rules.
 - `scripts/quiet`: runs a command at background priority.
+- `scripts/corpus`: fetches the real source the front end is tested on (see its header).
+- `docs/design.md`: the decisions and the ladder of rungs. `docs/journal.md`: what was measured,
+  decided and tried; add to it as you go.
 - `.ship/check`: the fast check `ship` runs before a session ends.

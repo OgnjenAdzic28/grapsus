@@ -1,0 +1,23 @@
+[package]
+name = "grapsus-syntax"
+description = "Grapsus's lexer. The parser will live here too."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+# Unicode tables are data, not compiler logic.
+unicode-properties = { version = "0.1.5", default-features = false, features = ["emoji"] }
+unicode-ident = "1"
+
+[dev-dependencies]
+# rustc's own lexer, published from the rust-lang/rust repository. Used only by tests, as the
+# reference Grapsus's lexer is compared with.
+ra-ap-rustc_lexer = "0.189.0"
+
+[lints]
+workspace = true

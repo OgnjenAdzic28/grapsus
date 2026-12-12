@@ -5,11 +5,19 @@ A Rust compiler built for sub-second rebuilds.
 **Status: nothing compiles yet.** Grapsus cannot compile Rust code today, and I have no speed
 numbers to show. I will not claim any until they can be reproduced by someone else.
 
-What exists so far is the measurement of what there is to beat: how long the regular Rust compiler
-takes on the first target project, and what compiling that project requires
-([docs/baseline-hush.md](docs/baseline-hush.md)), and the decisions about how Grapsus is built,
-with the ladder of steps it has to climb ([docs/design.md](docs/design.md)).
-[docs/journal.md](docs/journal.md) records what was measured and tried.
+The work is a ladder of ten rungs, from lexing to building large projects
+([docs/design.md](docs/design.md)). Where it stands:
+
+| Rung | State |
+|---|---|
+| 0. Lexing | Done. Grapsus splits source into the same tokens as `rustc`'s lexer on every file tried: the standard library, the first target project with all its dependencies, and `rustc`'s own tests (35,279 files), plus 20 million generated inputs. |
+| 1 to 9. Parsing, type checking, borrow checking, code generation, the standard library, real projects, speed | Not started. |
+
+No rule of the language is enforced yet, because nothing past the lexer exists.
+
+Also here: how long the regular Rust compiler takes on the first target project and what
+compiling it requires ([docs/baseline-hush.md](docs/baseline-hush.md)), and a record of what was
+measured and tried ([docs/journal.md](docs/journal.md)).
 
 ## Why
 

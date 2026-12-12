@@ -146,7 +146,7 @@ test dependency only. Parsing, type checking and borrow checking are measured by
 
 | Rung | Reached when |
 |---|---|
-| 0 | Every Rust source file in Hush, its dependencies and the standard library lexes to the same tokens as `rustc`'s lexer |
+| 0, reached | Every Rust source file in Hush, its dependencies and the standard library lexes to the same tokens as `rustc`'s lexer |
 | 1 | `no_std` programs with integers, booleans, functions and control flow build to native executables that behave as `rustc`'s do |
 | 2 | Structs, enums, `match`, tuples, arrays, references, with borrow checking enforced |
 | 3 | Traits, generics, closures, `macro_rules!`, modules across files |
