@@ -197,3 +197,25 @@ weaker than I described, and one real difference from rustc.
   rustc's, because every temporary has a stack slot of its own (next change); `-o` naming the
   input file overwrites the source; and refusing a function with tens of thousands of variables
   takes time that grows with the square of their number.
+
+## 2026-12-12: stack slots are reused
+
+- Every temporary had a stack slot of its own, so a frame grew with the amount of code in the
+  function: about 31 KB for a 200-line function, and recursion ran out of stack where rustc's
+  build did not. `grapsus-codegen/src/slots.rs` now works out where each local is live and lets
+  locals that are never live together share a slot.
+- Looked at with `otool`: the frame of `fn depth(n) { if n == 0 { 0 } else { 1 + depth(n - 1) } }`
+  is 32 bytes (rustc's development build: 48), and the 200-line function's is 64 bytes. Both
+  now recurse deeper than rustc's builds: the simple one reaches 200,000 where rustc's crashes,
+  the large one 20,000 where rustc's crashes. So the two compilers still differ at the limit,
+  in the other direction. How deep a program can recurse is not something Rust specifies.
+- The behaviour test gained deep recursion (120,000 and 400 deep, depths rustc's build reaches
+  with room to spare), programs whose values must survive loops and calls, and loops in the
+  generated programs. 89 written and 600 generated programs behave the same.
+- Checking the check: I removed, one at a time, the two lines that keep a value alive across a
+  block boundary. The first was caught by one unit test and one program. The second was caught
+  by nothing at all, twice, including by a unit test I wrote to catch it and had reasoned
+  through wrongly. It took working out the exact shape (a value computed in a block that is
+  emitted after the block that reads it, with an unused result written in between) to get a
+  unit test and a program that fail without that line. The generated programs alone would not
+  have found it.

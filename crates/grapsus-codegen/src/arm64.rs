@@ -1,6 +1,7 @@
 //! arm64 code for the intermediate form.
 //!
-//! The scheme is the simplest that is correct. Every local lives in an 8-byte stack slot. A
+//! The scheme is the simplest that is correct. Every local lives in an 8-byte stack slot, which
+//! it shares with other locals that are never in use at the same time (see `slots`). A
 //! statement loads its operands into scratch registers, computes, and stores the result. Nothing
 //! is kept in a register between statements, so there is nothing to allocate or spill.
 //!
@@ -98,6 +99,7 @@ pub(crate) fn generate(program: &Program) -> Result<Code, TooLarge> {
             code: &mut code,
             local_calls: &mut local_calls,
             block_starts: Vec::new(),
+            slots: Vec::new(),
             jumps: Vec::new(),
             panics: Vec::new(),
         }
@@ -116,6 +118,8 @@ struct FunctionCode<'a> {
     body: &'a Body,
     code: &'a mut Code,
     local_calls: &'a mut Vec<(u32, usize)>,
+    /// The stack slot of each local; see [`crate::slots`].
+    slots: Vec<Option<u32>>,
     /// Where each block starts, once it has been emitted.
     block_starts: Vec<Option<u32>>,
     /// `b` instructions waiting for their block's address.
@@ -126,7 +130,10 @@ struct FunctionCode<'a> {
 
 impl FunctionCode<'_> {
     fn generate(mut self) -> Result<(), TooLarge> {
-        let frame = (self.body.locals.len() as u32 * 8).next_multiple_of(16);
+        let reachable = self.body.reachable();
+        let slots = crate::slots::assign(self.body, &reachable);
+        self.slots = slots.of_local;
+        let frame = slots.count.saturating_mul(8).next_multiple_of(16);
         if frame > MAX_FRAME {
             return Err(TooLarge {
                 function: self.body.name.clone(),
@@ -142,7 +149,6 @@ impl FunctionCode<'_> {
             self.store(register as u32, *param);
         }
 
-        let reachable = self.body.reachable();
         self.block_starts = vec![None; self.body.blocks.len()];
         for (index, block) in self.body.blocks.iter().enumerate() {
             if !reachable[index] {
@@ -195,16 +201,17 @@ impl FunctionCode<'_> {
         }
     }
 
-    fn slot(local: Local) -> u32 {
-        local.0 * 8
+    /// The 8-byte slot a local lives in, counted from the stack pointer.
+    fn slot_index(&self, local: Local) -> u32 {
+        self.slots[local.0 as usize].expect("code that runs only touches locals that have a slot")
     }
 
     fn load(&mut self, register: u32, local: Local) {
-        self.emit(0xF940_0000 | ((Self::slot(local) / 8) << 10) | (SP << 5) | register); // ldr
+        self.emit(0xF940_0000 | (self.slot_index(local) << 10) | (SP << 5) | register); // ldr
     }
 
     fn store(&mut self, register: u32, local: Local) {
-        self.emit(0xF900_0000 | ((Self::slot(local) / 8) << 10) | (SP << 5) | register); // str
+        self.emit(0xF900_0000 | (self.slot_index(local) << 10) | (SP << 5) | register); // str
     }
 
     /// Loads a 64-bit constant with `movz` and as many `movk` as it has non-zero 16-bit pieces.

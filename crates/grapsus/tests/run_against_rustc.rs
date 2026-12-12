@@ -352,6 +352,56 @@ fn written() -> Vec<String> {
         "fn count(n: u8) -> u8 { show(n as i64); if n == 0 { 0 } else { 1 + count(n - 1) } }",
         "let mut total = 250u8; total += count(4); show(total as i64); total += count(1); show(total as i64); 0",
     );
+
+    // Values that have to survive while other things are computed, in the shapes where code
+    // does not run in the order it is laid out: the value of a loop or an `if` used after more
+    // work, values carried around a loop, and calls in the middle of an expression.
+    add(
+        "fn twice(n: i32) -> i32 { n * 2 }",
+        "let a = i32_(5); let b = i32_(7);
+         let v = (loop { break a * 2; }) + ((a * 3) + b); show(v as i64);
+         let v = (loop { break a * 2; }) + { let unused = a * 3; b }; show(v as i64);
+         let v = (loop { if a > 0 { break b - a; } }) * { let unused = b * b; let also = unused; a }; show(v as i64);
+         let v = (if a < b { a + 1 } else { b + 1 }) * ((b - a) * (a + b)) + (a - b); show(v as i64);
+         let v = twice(a + b) + (twice(a) - twice(b)) * ((a ^ b) + twice(a * b)); show(v as i64);
+         let v = (a < b && b < 10) as i32 + ((a * b) + (a + b)) * (b - a); show(v as i64);
+         let mut x = a; let mut y = b; let mut turns = 0;
+         while turns < 6 { let old = x; x = y + (x * 2 - turns); y = old - (y & 3) + twice(turns); turns += 1; show(x as i64); show(y as i64); }
+         let mut acc = 0; let mut i = 0;
+         let last = loop { i += 1; let t = (i * a) + (acc ^ b); acc = t - (acc & i); if i > 8 { break (acc + t) * 2; } };
+         show(last as i64); show(acc as i64);
+         let w = { let p = a * b; let q = { let r = p + a; r * 2 }; p + q } + { let s = b - a; s * s }; show(w as i64);
+         0",
+    );
+
+    // Deep recursion. A frame must not grow with the amount of code in the function: these ran
+    // out of stack when every temporary had a slot of its own. The depths are ones rustc's
+    // build reaches with room to spare.
+    add(
+        "fn depth(n: u64) -> u64 { if n == 0 { 0 } else { 1 + depth(n - 1) } }",
+        "show(depth(120000) as i64); 0",
+    );
+    let lines: String = (0..200)
+        .map(|i| {
+            format!(
+                "let v{i} = a * {} + b - {i} + (a ^ {}) * 3 + (b & {}); total += v{i} % 7;\n",
+                i + 2,
+                i + 1,
+                i + 7
+            )
+        })
+        .collect();
+    add(
+        &format!(
+            "fn big(n: i64, a: i64, b: i64) -> i64 {{
+                 if n == 0 {{ return 0; }}
+                 let mut total = 0;
+                 {lines}
+                 total % 5 + big(n - 1, a + 1, b + 1)
+             }}"
+        ),
+        "show(big(400, 1, 2)); 0",
+    );
     programs
 }
 
@@ -538,7 +588,21 @@ impl Generator {
             if self.random.chance(30) {
                 body += &format!("show_b({});\n", self.boolean(3));
             }
-            self.variables.push((name, ty));
+            self.variables.push((name.clone(), ty));
+            // A loop that keeps changing the variable: values have to survive from one turn to
+            // the next, and around the temporaries each turn computes.
+            if mutable && self.random.chance(40) {
+                let (turns, update) = (2 + self.random.below(4), self.int(ty, 2));
+                let keep = if self.random.chance(50) {
+                    format!("if {} {{ continue; }}", self.boolean(2))
+                } else {
+                    String::new()
+                };
+                body += &format!(
+                    "let mut turn{index} = 0; while turn{index} < {turns} {{ turn{index} += 1; {keep} \
+                     {name} = {update}; show({name} as i64); }}\nshow({name} as i64);\n"
+                );
+            }
         }
         body += "0";
         program("", &body)
