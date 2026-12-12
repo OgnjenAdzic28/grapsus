@@ -5,11 +5,13 @@ compiling it requires and how long `rustc` takes, so there is a number to beat a
 to build. Rerun it with:
 
 ```sh
-scripts/baseline-hush --out /tmp/hush-baseline            # a quiet machine
+scripts/baseline-hush --out /tmp/hush-baseline                    # a quiet machine
 scripts/baseline-hush --out /tmp/hush-baseline --jobs 2 --quiet   # a machine someone is using
 ```
 
 The `Baseline` workflow (started by hand) runs the same script on a GitHub-hosted macOS runner.
+Those runners are virtual machines that report no instruction counts, so a run there checks that
+the script works and gives rough times only.
 
 ## What Hush is
 
@@ -58,74 +60,70 @@ Hush's own tests: 230 `#[test]` functions (`hush-core` 105, `hush-engine` 81, `h
 `hush-macos` 14, `hush-mcp` 4). Tests that read or drive real apps are `#[ignore]` and need a Mac
 with Accessibility permission.
 
-## How long `rustc` takes
+## How much work `rustc` does
 
-**Guidance numbers, not publishable ones.** Taken on the owner's Mac while it was in use, at
-background priority with two jobs, so wall time is noisy and slower than the machine can do.
-Instruction counts are the ones to compare. They cover each `rustc` process but not the linker
-it starts.
+Instructions retired by each `rustc` process, summed. The linker that `rustc` starts is not
+counted. Wall-clock times are left out on purpose: this was measured on the owner's Mac while it
+was in use, where they are too noisy to publish. A timed run on a quiet machine is still owed.
 
-Hush `5f1d867`, development profile, `rustc 1.100.0 (0ef1bc386 2026-11-09)`, 2 jobs, background
-priority. Apple M4 Pro, 14 cores, 24 GB, macOS 27.2.1. One run, 12 December 2026.
+Hush `5f1d867`, development profile, `rustc 1.100.0 (0ef1bc386 2026-11-09)`. Apple M4 Pro,
+macOS 27.2.1. One run, 12 December 2026.
 
-| Build | Wall (s) | CPU (s) | rustc runs | rustc instructions |
-|---|---:|---:|---:|---:|
-| Cold, dependencies already downloaded | 46.65 | 56.51 | 32 | 162,712,143,065 |
-| Nothing changed | 0.31 | 0.18 | 0 | n/a |
-| After adding a function to `hush/src/main.rs` (the last crate) | 1.69 | 1.73 | 1 | 3,825,240,923 |
-| After adding a function to `hush-core/src/lib.rs` (every crate uses it) | 4.76 | 5.09 | 5 | 17,015,479,873 |
-| `cargo check`, cold | 27.56 | 25.94 | 27 | 76,939,412,024 |
-| `cargo check` after the `hush` edit | 0.56 | 0.37 | 1 | 605,913,476 |
-| `cargo check` after the `hush-core` edit | 1.57 | 1.47 | 5 | 4,617,690,652 |
+| Build | rustc runs | rustc instructions |
+|---|---:|---:|
+| Cold, dependencies already downloaded | 32 | 162,712,143,065 |
+| Nothing changed | 0 | none: cargo alone |
+| After adding a function to `hush/src/main.rs` (the last crate) | 1 | 3,825,240,923 |
+| After adding a function to `hush-core/src/lib.rs` (every crate uses it) | 5 | 17,015,479,873 |
+| `cargo check`, cold | 27 | 76,939,412,024 |
+| `cargo check` after the `hush` edit | 1 | 605,913,476 |
+| `cargo check` after the `hush-core` edit | 5 | 4,617,690,652 |
 
 Cold build, the ten most expensive `rustc` runs:
 
-| Crate | Wall (s) | Instructions |
-|---|---:|---:|
-| hush_macos | 7.55 | 28,199,156,927 |
-| hush | 6.30 | 17,498,132,332 |
-| objc2_foundation | 8.58 | 17,361,863,817 |
-| hush_core | 9.42 | 16,684,343,975 |
-| serde_core | 5.65 | 10,452,815,155 |
-| objc2_core_foundation | 5.24 | 9,077,293,074 |
-| objc2 | 3.26 | 6,198,988,114 |
-| objc2_core_graphics | 2.68 | 5,821,288,617 |
-| serde_json | 4.91 | 5,660,241,461 |
-| hush_engine | 2.36 | 5,645,994,228 |
+| Crate | Instructions |
+|---|---:|
+| hush_macos | 28,199,156,927 |
+| hush | 17,498,132,332 |
+| objc2_foundation | 17,361,863,817 |
+| hush_core | 16,684,343,975 |
+| serde_core | 10,452,815,155 |
+| objc2_core_foundation | 9,077,293,074 |
+| objc2 | 6,198,988,114 |
+| objc2_core_graphics | 5,821,288,617 |
+| serde_json | 5,660,241,461 |
+| hush_engine | 5,645,994,228 |
 
 ### Where a rebuild goes
 
-`rustc -Z time-passes` on the stable compiler (`RUSTC_BOOTSTRAP=1`), same machine and conditions,
-after a comment-only edit. Wall seconds, one run each.
+From `rustc -Z time-passes` on the stable compiler (`RUSTC_BOOTSTRAP=1`) after a comment-only
+edit, one run each on the same machine. These are shares of a noisy wall-clock run, so read them
+as rough proportions only.
 
-Rebuilding the `hush` binary crate, 1.55 s in total:
+Rebuilding the `hush` binary crate: running the linker is about half. Code generation with LLVM
+is under a fifth, copying object files into the incremental cache about an eighth, macro
+expansion and name resolution a few percent. Type checking and borrow checking are reused from
+the incremental cache and barely register.
 
-| Stage | Seconds |
-|---|---:|
-| Running the linker | 0.77 |
-| Code generation, including LLVM | 0.28 |
-| Copying object files into the incremental cache | 0.21 |
-| Macro expansion and name resolution | 0.06 |
-| Everything else (type checking and borrow checking are reused from the cache) | about 0.2 |
-
-Rebuilding the `hush-core` library, 0.64 s in total: writing crate metadata 0.10, macro expansion
-0.07, code generation 0.08, copying into the incremental cache 0.15.
+Rebuilding the `hush-core` library: no stage dominates. Copying into the incremental cache,
+writing crate metadata, code generation and macro expansion are each between a tenth and a
+quarter.
 
 ## What this says about the target
 
-1. **Hush is small for the sub-second goal.** `rustc` already rebuilds it in 1.7 s after an edit to
-   the last crate. Beating that is the acceptance test, but it does not prove the goal in
-   `docs/goals.md`, which is about large projects.
-2. **Half of the edit-rebuild is the linker.** 0.77 s of 1.55 s to relink a 12 MB binary whose code
-   changed by one function. Not relinking is the largest single win available.
+1. **Hush is small for the sub-second goal.** `rustc`'s rebuild after an edit to the last crate is
+   already short: one compiler run and a link. Beating it is the acceptance test, but it does not
+   prove the goal in `docs/goals.md`, which is about large projects.
+2. **About half of that rebuild is the linker,** relinking a 12 MB binary whose code changed by
+   one function. Not relinking is the largest single win available.
 3. **An edit deep in the graph costs `rustc` a rebuild of every crate above it.** Adding a private
    function to `hush-core` made `rustc` recompile five crates (17 billion instructions against 3.8
    billion for the last crate alone), although nothing those crates can see had changed. Tracking
    changes per function across crate boundaries removes that.
 4. **`rustc`'s front end is already cheap when incremental.** `cargo check` after the `hush` edit
-   is 0.56 s, of which about 0.3 s is `cargo` and process startup. A process that stays running
-   avoids most of what is left.
-5. **A cold build is dominated by a few crates.** Five `rustc` runs are half of the cold
+   costs a sixth of the instructions of the full rebuild. What is left is mostly process startup
+   and reloading state, which a process that stays running avoids.
+5. **A cold build is dominated by a few crates.** Five `rustc` runs are more than half of the cold
    instruction count. Cold-build work has to start with them and with the standard library.
 
 Not measured yet: `rustc` with the Cranelift back end, a faster linker, and how fast the built
