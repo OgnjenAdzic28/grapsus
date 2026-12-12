@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Measures the regular Rust compiler building Hush, the first project Grapsus has to compile.
+
+    scripts/baseline-hush --out <dir> [--work <dir>] [--jobs N] [--quiet]
+
+Clones Hush at the pinned commit, then times a development build of the `hush` binary:
+
+  cold         nothing built yet (dependencies already downloaded)
+  no-op        build again with nothing changed
+  edit-leaf    after adding a function to crates/hush/src/main.rs
+  edit-core    after adding a function to crates/hush-core/src/lib.rs, which every crate uses
+  check-*      the same two edits with `cargo check` (no code generation, no link)
+
+For each it records wall time, CPU time of the whole process tree, and on macOS the instructions
+retired by each rustc process. Wall time on a machine in use is noisy: compare instruction counts
+and CPU time, and treat wall time as a rough guide. Results go to <out>/results.json and
+<out>/results.md; cargo's own per-crate report goes to <out>/cargo-timings-cold.html.
+"""
+
+import argparse
+import json
+import os
+import platform
+import resource
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+HUSH_REPO = "https://github.com/OgnjenAdzic28/hush"
+HUSH_COMMIT = "5f1d867"  # resolved to the full hash after cloning
+HERE = Path(__file__).resolve().parent
+
+
+def run(cmd, cwd=None, env=None, capture=False):
+    return subprocess.run(cmd, cwd=cwd, env=env, check=True, text=True, capture_output=capture)
+
+
+def children_cpu():
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def measure(name, cmd, cwd, env, count_log):
+    """Runs one build and returns its cost. The count log is emptied first."""
+    count_log.write_text("")
+    cpu_before = children_cpu()
+    start = time.monotonic()
+    run(cmd, cwd=cwd, env=env)
+    wall = time.monotonic() - start
+    cpu = children_cpu() - cpu_before
+    crates = []
+    for line in count_log.read_text().splitlines():
+        crate, real, instructions, rss = line.split("\t")
+        crates.append(
+            {"crate": crate, "wall_s": float(real), "instructions": int(instructions), "peak_rss": int(rss)}
+        )
+    result = {
+        "name": name,
+        "command": " ".join(cmd),
+        "wall_s": round(wall, 3),
+        "cpu_s": round(cpu, 3),
+        "rustc_invocations": len(crates),
+        "rustc_instructions": sum(c["instructions"] for c in crates),
+        "crates": sorted(crates, key=lambda c: -c["instructions"] or -c["wall_s"]),
+    }
+    print(f"{name}: {result['wall_s']} s wall, {result['cpu_s']} s cpu, "
+          f"{result['rustc_invocations']} rustc runs, {result['rustc_instructions']:,} instructions",
+          flush=True)
+    return result
+
+
+def append_function(path, tag):
+    """The one-file edit: a new function with a body, so the crate really has to be recompiled."""
+    with open(path, "a") as f:
+        f.write(f"\n#[allow(dead_code)]\nfn grapsus_baseline_probe_{tag}() -> u64 {{ {len(tag)} + 1 }}\n")
+
+
+def hardware():
+    info = {"os": platform.platform(), "machine": platform.machine(), "cpus": os.cpu_count()}
+    try:
+        if sys.platform == "darwin":
+            info["cpu"] = run(["sysctl", "-n", "machdep.cpu.brand_string"], capture=True).stdout.strip()
+            info["memory_bytes"] = int(run(["sysctl", "-n", "hw.memsize"], capture=True).stdout)
+        else:
+            for line in Path("/proc/cpuinfo").read_text().splitlines():
+                if line.startswith("model name"):
+                    info["cpu"] = line.split(":", 1)[1].strip()
+                    break
+    except (OSError, subprocess.CalledProcessError, ValueError):
+        pass
+    return info
+
+
+def markdown(results):
+    hw = results["hardware"]
+    lines = [
+        f"Hush `{results['hush_commit'][:7]}`, development profile, `{results['rustc']}`, "
+        f"{results['jobs']} jobs, {'background priority' if results['quiet'] else 'normal priority'}.",
+        f"Hardware: {hw.get('cpu', hw['machine'])}, {hw['cpus']} cores, {hw['os']}.",
+        "",
+        "| Build | Wall (s) | CPU (s) | rustc runs | rustc instructions |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for r in results["builds"]:
+        instructions = f"{r['rustc_instructions']:,}" if r["rustc_instructions"] else "n/a"
+        lines.append(f"| {r['name']} | {r['wall_s']:.2f} | {r['cpu_s']:.2f} | {r['rustc_invocations']} | {instructions} |")
+    cold = results["builds"][0]
+    lines += ["", "Cold build, the ten most expensive rustc runs:", "",
+              "| Crate | Wall (s) | Instructions |", "|---|---:|---:|"]
+    for c in cold["crates"][:10]:
+        lines.append(f"| {c['crate']} | {c['wall_s']:.2f} | {c['instructions']:,} |")
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--out", required=True, type=Path, help="directory for results")
+    parser.add_argument("--work", type=Path, help="directory for the Hush clone and build output (default: <out>/work)")
+    parser.add_argument("--jobs", type=int, default=os.cpu_count(), help="parallel compiler jobs")
+    parser.add_argument("--quiet", action="store_true", help="run at background priority (for a machine in use)")
+    args = parser.parse_args()
+
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    work = (args.work or out / "work").resolve()
+    src = work / "hush"
+    target = work / "target"
+    count_log = work / "rustc-count.tsv"
+
+    if not src.exists():
+        work.mkdir(parents=True, exist_ok=True)
+        run(["git", "clone", "--quiet", HUSH_REPO, str(src)])
+    run(["git", "checkout", "--quiet", "--force", HUSH_COMMIT], cwd=src)
+    commit = run(["git", "rev-parse", "HEAD"], cwd=src, capture=True).stdout.strip()
+    shutil.rmtree(target, ignore_errors=True)
+
+    env = dict(os.environ)
+    env.update({
+        "CARGO_TARGET_DIR": str(target),
+        "CARGO_BUILD_JOBS": str(args.jobs),
+        "RUSTC_WRAPPER": str(HERE / "baseline" / "rustc-count"),
+        "GRAPSUS_COUNT_LOG": str(count_log),
+        "CARGO_TERM_COLOR": "never",
+    })
+    prefix = []
+    if args.quiet:
+        prefix = ["/usr/sbin/taskpolicy", "-b", "nice", "-n", "20"] if sys.platform == "darwin" else ["nice", "-n", "19"]
+
+    # Downloading dependencies is not compile time.
+    run(["cargo", "fetch", "--locked"], cwd=src, env=env)
+    rustc = run(["rustc", "-V"], cwd=src, capture=True).stdout.strip()
+
+    build = prefix + ["cargo", "build", "--locked", "-p", "hush"]
+    check = prefix + ["cargo", "check", "--locked", "-p", "hush"]
+    leaf = src / "crates" / "hush" / "src" / "main.rs"
+    core = src / "crates" / "hush-core" / "src" / "lib.rs"
+
+    builds = [measure("cold", build + ["--timings"], src, env, count_log)]
+    report = target / "cargo-timings" / "cargo-timing.html"
+    if report.exists():
+        shutil.copy(report, out / "cargo-timings-cold.html")
+    builds.append(measure("no-op", build, src, env, count_log))
+    append_function(leaf, "leaf_build")
+    builds.append(measure("edit-leaf", build, src, env, count_log))
+    append_function(core, "core_build")
+    builds.append(measure("edit-core", build, src, env, count_log))
+
+    builds.append(measure("check-cold", check, src, env, count_log))
+    append_function(leaf, "leaf_check")
+    builds.append(measure("check-edit-leaf", check, src, env, count_log))
+    append_function(core, "core_check")
+    builds.append(measure("check-edit-core", check, src, env, count_log))
+
+    run(["git", "checkout", "--quiet", "--force", HUSH_COMMIT], cwd=src)
+
+    results = {
+        "hush_commit": commit,
+        "rustc": rustc,
+        "profile": "dev",
+        "jobs": args.jobs,
+        "quiet": args.quiet,
+        "hardware": hardware(),
+        "builds": builds,
+    }
+    (out / "results.json").write_text(json.dumps(results, indent=2) + "\n")
+    (out / "results.md").write_text(markdown(results))
+    print(markdown(results))
+
+
+if __name__ == "__main__":
+    main()
