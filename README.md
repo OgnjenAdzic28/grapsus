@@ -11,7 +11,7 @@ The work is a ladder of ten rungs, from lexing to building large projects
 | Rung | State |
 |---|---|
 | 0. Lexing | Done. Grapsus splits source into the same tokens as `rustc`'s lexer on every file tried: the standard library, the first target project with all its dependencies, and `rustc`'s own tests (35,279 files), plus 20 million generated inputs. |
-| 1. First native programs | Half done. `grapsus check` parses and type-checks a small subset and gives the same verdict as `rustc` on 557 test programs. There is no code generator yet. |
+| 1. First native programs | Half done. `grapsus check` parses and type-checks a small subset and gives the same verdict as `rustc` on 621 test programs. There is no code generator yet. |
 | 2 to 9. More of the language, borrow checking, the standard library, real projects, speed | Not started. |
 
 ### What `grapsus check` accepts
@@ -25,6 +25,9 @@ is wrong.
 
 Rules enforced for that subset: names resolve, types match, integer literals fit their type,
 `unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop.
+
+Refused as not supported yet, though valid: names from the prelude such as `Some` and `drop`,
+and names with characters outside ASCII.
 
 Rules **not** enforced yet, so Grapsus accepts some programs `rustc` rejects:
 

@@ -80,3 +80,27 @@ dated. Anything stated here as working was checked, and says how.
 - Shared target directory trap: `scripts/quiet` shares one `target` between worktrees, and a stale
   build of a crate with the same name made `cargo` report missing modules once. Touching the
   crate's `lib.rs` fixed it. If it recurs, give worktrees their own target directory.
+
+## 2026-12-12: what review found in the checker
+
+The review of the front-end PR found five real mistakes. All fixed, each with test cases; the
+verdict test is now 621 programs.
+
+- **Unreachable code was tracked per statement, not per expression.** `fn f() -> i32 { return 1; {} }`
+  was accepted: the `{}` saw the `return` and took type `!`. rustc starts the question afresh for
+  every expression. The checker now does too. 62 new cases around this, all probed against rustc
+  first. One worth remembering: `true && return 1;` does not make a block diverge.
+- **Depth limits multiplied.** Nesting (150) and chain length (500) were bounded separately, so
+  chains inside parentheses inside chains could still build a tree tens of thousands deep and
+  overflow the checker. The parser now measures the finished tree and refuses one deeper than
+  600, however it was built.
+- **A byte order mark was reported as an invalid token.** rustc drops it. So does the parser now.
+- **Prelude names were reported as errors.** `drop(1)` and `Some(1)` are valid in a `no_std`
+  crate. Names from `core`'s prelude (read off the 1.100.0 source) are now "not supported yet".
+- **Names were compared as written.** rustc normalizes identifiers to NFC, so two spellings of
+  `é` are one name there and two here. Names outside ASCII are refused as unsupported until
+  normalization is implemented.
+
+Lesson: the verdict test only covers what I thought to write down. Every one of these was a case
+I had not thought of, in an area where I believed the rules were implemented. Before the next
+construct is called done, probe its corners against rustc first and write the checker second.
