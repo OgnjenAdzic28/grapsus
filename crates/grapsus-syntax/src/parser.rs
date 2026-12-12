@@ -803,6 +803,7 @@ impl Parser<'_> {
                 TypeKind::Path(segments)
             }
             TokenKind::Star => return self.unsupported("raw pointer types"),
+            TokenKind::RawIdent => return self.unsupported("raw identifiers"),
             TokenKind::OpenBracket => return self.unsupported("array and slice types"),
             TokenKind::Lt | TokenKind::Colon => return self.unsupported("qualified and global paths"),
             TokenKind::Question => return self.unsupported("`?Sized` bounds"),
@@ -855,7 +856,9 @@ impl Parser<'_> {
                     self.peek().map(|tok| tok.kind),
                     Some(TokenKind::Dot | TokenKind::Question)
                 ) {
-                    return self.unsupported("method calls, field access and `?`");
+                    return self.unsupported(
+                        "using the value of a block, `if`, `loop` or `while` that starts a statement",
+                    );
                 }
                 stmts.push(Stmt::Expr(expr));
             } else {
@@ -1288,7 +1291,12 @@ impl Parser<'_> {
             }
             return self.unsupported(&format!("`{keyword}` directly followed by `{{`"));
         }
-        Ok(Some(self.expr()?))
+        // rustc lets the value of a `break` or `return` be a struct literal even inside a
+        // condition: `if break P { x: 1 } {}` breaks with a `P`.
+        let was_in_condition = std::mem::replace(&mut self.in_condition, false);
+        let value = self.expr();
+        self.in_condition = was_in_condition;
+        Ok(Some(value?))
     }
 
     fn primary(&mut self) -> Parsed<ExprId> {
@@ -1340,7 +1348,7 @@ impl Parser<'_> {
             ("const", "`const` blocks"),
             ("static", "closures"),
             ("let", "`let` in expressions"),
-            ("self", "methods"),
+            ("self", "`self` and paths starting with `self`"),
             ("Self", "`Self`"),
             ("crate", "paths"),
             ("super", "paths"),

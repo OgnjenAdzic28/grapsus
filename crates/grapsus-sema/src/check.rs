@@ -363,28 +363,51 @@ fn check_structs<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, Str
             fields,
         });
     }
-    // A struct that reaches itself through its fields' types.
-    fn reaches(
-        structs: &[StructDef],
-        from: StructId,
-        target: StructId,
-        seen: &mut HashSet<StructId>,
-    ) -> bool {
-        structs[from.0 as usize].fields.iter().any(|(_, ty)| match ty {
-            Ty::Struct(next) => {
-                *next == target || (seen.insert(*next) && reaches(structs, *next, target, seen))
-            }
-            _ => false,
-        })
+    // How deep each struct nests, found in one pass that visits each struct once. Reaching a
+    // struct that is still being visited means it contains itself, which makes it infinitely
+    // large. rustc gives up on nesting past its query depth limit (129 levels were refused in a
+    // probe), so Grapsus refuses well before that.
+    #[derive(Clone, Copy)]
+    enum Visit {
+        Unvisited,
+        InProgress,
+        Depth(u32),
     }
-    for (index, def) in structs.iter().enumerate() {
-        let id = StructId(index as u32);
-        if reaches(&structs, id, id, &mut HashSet::new()) {
-            let name = def.name.span.text(src);
-            return Err(Diagnostic::invalid(
-                def.name.span,
-                format!("recursive type `{name}` has infinite size"),
-            ));
+    fn depth(structs: &[StructDef], id: StructId, visits: &mut [Visit]) -> Result<u32, StructId> {
+        match visits[id.0 as usize] {
+            Visit::Depth(depth) => return Ok(depth),
+            Visit::InProgress => return Err(id),
+            Visit::Unvisited => {}
+        }
+        visits[id.0 as usize] = Visit::InProgress;
+        let mut deepest = 0;
+        for (_, ty) in &structs[id.0 as usize].fields {
+            if let Ty::Struct(inner) = ty {
+                deepest = deepest.max(depth(structs, *inner, visits)?);
+            }
+        }
+        visits[id.0 as usize] = Visit::Depth(deepest + 1);
+        Ok(deepest + 1)
+    }
+    const MAX_NESTING: u32 = 64;
+    let mut visits = vec![Visit::Unvisited; structs.len()];
+    for index in 0..structs.len() {
+        match depth(&structs, StructId(index as u32), &mut visits) {
+            Err(cyclic) => {
+                let def = &structs[cyclic.0 as usize];
+                let name = def.name.span.text(src);
+                return Err(Diagnostic::invalid(
+                    def.name.span,
+                    format!("recursive type `{name}` has infinite size"),
+                ));
+            }
+            Ok(depth) if depth > MAX_NESTING => {
+                return Err(Diagnostic::unsupported(
+                    structs[index].name.span,
+                    format!("structs nested more than {MAX_NESTING} deep"),
+                ));
+            }
+            Ok(_) => {}
         }
     }
     Ok((structs, names))

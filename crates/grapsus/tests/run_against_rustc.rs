@@ -385,6 +385,8 @@ fn written() -> Vec<String> {
          struct WithUnit { u: (), v: u32 }
          fn say(n: i32) -> i32 { show(n as i64); n }
          fn sum2(p: P, extra: i32) -> i32 { p.x * 1000 + p.y * 100 + extra }
+         fn skip(_: P, a: i32, _: P, b: i32) -> i32 { a * 10 + b }
+         fn skip_in(_: In, a: i32, _: In, b: i8) -> i32 { a * 10 + b as i32 }
          fn make(x: i32, y: i32) -> P { P { x, y } }
          fn swap(p: P) -> P { P { x: p.y, y: p.x } }
          fn sum(p: P) -> i32 { p.x + p.y }
@@ -439,6 +441,13 @@ fn written() -> Vec<String> {
          loop { let old = cur; cur = swap(old); k += 1; if k == 3 { break; } }
          show(cur.x as i64);
          let b = { let inner = make(4, 5); inner }; show(b.y as i64);
+         0",
+    );
+    // A parameter bound to `_` still takes its registers: the ones after it must not shift.
+    add(
+        structs,
+        "show(skip(make(1, 2), 3, swap(make(4, 5)), 6) as i64);
+         show(skip_in(In { a: 1, b: 2 }, 7, In { b: 3, a: 4 }, -5) as i64);
          0",
     );
     // A panic while a struct is being built stops at once, with what was printed before it.
@@ -641,8 +650,63 @@ impl Generator {
         }
     }
 
+    /// A struct of random scalar fields, built in a shuffled order, passed through a function,
+    /// changed a field at a time and combined with another, printing every field at each step.
+    /// It comes first in the program, before any arithmetic that might panic, and uses only
+    /// literals and operations that cannot fail, so it always runs.
+    fn struct_part(&mut self) -> (String, String) {
+        // At most four fields, so that `mix` takes at most the eight values that fit in registers.
+        let fields: Vec<usize> = (0..2 + self.random.below(3))
+            .map(|_| self.random.below(TYPES.len()))
+            .collect();
+        let declared: Vec<String> = fields
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| format!("f{i}: {}", TYPES[*ty].0))
+            .collect();
+        // Every field of the result depends on both arguments, so a field of either that arrived
+        // in the wrong register shows up. (An earlier version returned `g ^ h ^ g`, which is `h`
+        // whatever `g` holds, and so tested nothing about `g`.)
+        let mixed: Vec<String> = (0..fields.len())
+            .map(|i| format!("f{i}: g.f{i} ^ h.f{i}"))
+            .collect();
+        let items = format!(
+            "struct G {{ {} }}\nfn pass(g: G) -> G {{ g }}\nfn mix(g: G, h: G) -> G {{ G {{ {} }} }}\nfn show_g(g: G) {{ {} }}",
+            declared.join(", "),
+            mixed.join(", "),
+            (0..fields.len())
+                .map(|i| format!("show(g.f{i} as i64);"))
+                .collect::<String>()
+        );
+        let mut order: Vec<usize> = (0..fields.len()).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, self.random.below(i + 1));
+        }
+        let inits: Vec<String> = order
+            .iter()
+            .map(|i| format!("f{i}: {}", self.literal(fields[*i])))
+            .collect();
+        let mut part = format!(
+            "let mut g = pass(G {{ {} }});\nshow_g(pass(G {{ {} }}));\n",
+            inits.join(", "),
+            inits.join(", ")
+        );
+        let changed = self.random.below(fields.len());
+        part += &format!("g.f{changed} = {};\n", self.literal(fields[changed]));
+        part += "let k = pass(g);\n";
+        for i in 0..fields.len() {
+            part += &format!("show(k.f{i} as i64);\n");
+        }
+        let others: Vec<String> = (0..fields.len())
+            .map(|i| format!("f{i}: {}", self.literal(fields[i])))
+            .collect();
+        part += &format!("show_g(mix(pass(k), G {{ {} }}));\n", others.join(", "));
+        (items, part)
+    }
+
     fn program(&mut self) -> String {
         self.variables.clear();
+        let (items, struct_part) = self.struct_part();
         let mut body = String::new();
         for index in 0..12 {
             let ty = self.random.below(TYPES.len());
@@ -681,47 +745,8 @@ impl Generator {
                 );
             }
         }
-        // A struct of random scalar fields, built in a shuffled order from the variables above,
-        // passed through a function and back, changed a field at a time, and printed.
-        // At most four fields, so that `twice` takes at most the eight values that fit in registers.
-        let fields: Vec<usize> = (0..2 + self.random.below(3))
-            .map(|_| self.random.below(TYPES.len()))
-            .collect();
-        let declared: Vec<String> = fields
-            .iter()
-            .enumerate()
-            .map(|(i, ty)| format!("f{i}: {}", TYPES[*ty].0))
-            .collect();
-        let items = format!(
-            "struct G {{ {} }}\nfn pass(g: G) -> G {{ g }}\nfn twice(g: G, h: G) -> G {{ G {{ {} }} }}",
-            declared.join(", "),
-            (0..fields.len())
-                .map(|i| format!("f{i}: if g.f{i} == h.f{i} {{ g.f{i} }} else {{ h.f{i} }}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        let mut order: Vec<usize> = (0..fields.len()).collect();
-        for i in (1..order.len()).rev() {
-            order.swap(i, self.random.below(i + 1));
-        }
-        let inits: Vec<String> = order
-            .iter()
-            .map(|i| format!("f{i}: {}", self.int(fields[*i], 2)))
-            .collect();
-        body += &format!("let mut g = pass(G {{ {} }});\n", inits.join(", "));
-        let changed = self.random.below(fields.len());
-        body += &format!("g.f{changed} = {};\n", self.int(fields[changed], 2));
-        body += "let g = twice(pass(g), G { ";
-        body += &(0..fields.len())
-            .map(|i| format!("f{i}: {}", self.literal(fields[i])))
-            .collect::<Vec<_>>()
-            .join(", ");
-        body += " });\n";
-        for i in 0..fields.len() {
-            body += &format!("show(g.f{i} as i64);\n");
-        }
         body += "0";
-        program(&items, &body)
+        program(&items, &format!("{struct_part}{body}"))
     }
 }
 

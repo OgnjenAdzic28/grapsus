@@ -887,6 +887,53 @@ fn cases() -> Vec<(Verdict, String)> {
     // rustc 1.100 accepts this program, though in another it calls a field of type `!`
     // experimental. See check.rs.
     add(Unsupported, &["struct P { x: ! } MAIN { 0 }"].map(items));
+    // A struct literal may be the value of a `break` or `return` inside a condition.
+    add(Accept, &[
+        "struct P { x: i32, y: i32 } MAIN { loop { if break P { x: 5, y: 2 } {} }; 0 }",
+        "struct P { x: i32, y: i32 } MAIN { let p = loop { if break P { x: 5, y: 2 } {} }; p.x }",
+        "struct P { x: i32, y: i32 } MAIN { if return P { x: 1, y: 2 }.x {} 0 }",
+        "struct P { x: i32, y: i32 } fn f() -> P { while return P { x: 1, y: 2 } {} P { x: 0, y: 0 } } MAIN { f().x }",
+        "struct P { x: i32 } MAIN { if return 1 {} 0 }",
+    ].map(items));
+    add(
+        Invalid,
+        &[
+            "struct P { x: i32, y: i32 } MAIN { let x = 1; if return x {} 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let x = 1; if return x { } else { } }",
+            "struct P { x: i32, y: i32 } MAIN { loop { while break {} } 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let p = loop { while break P { x: 1, y: 1 } {} }; p.y }",
+        ]
+        .map(items),
+    );
+    add(
+        Unsupported,
+        &[
+            "struct P { x: i32 } fn f(r: r#P) -> i32 { r.x } MAIN { f(P { x: 1 }) }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; { p }.x }",
+            "struct P { x: i32 } MAIN { let p = self::P { x: 1 }; 0 }",
+        ]
+        .map(items),
+    );
+    // Nesting deeper than Grapsus takes, and a long chain that it does take.
+    add(
+        Unsupported,
+        &[items(&format!(
+            "struct N0 {{ x: i32 }} {} MAIN {{ 0 }}",
+            (1..65)
+                .map(|i| format!("struct N{i} {{ a: N{} }}", i - 1))
+                .collect::<String>()
+        ))],
+    );
+    add(
+        Accept,
+        &[items(&format!(
+            "struct N0 {{ x: i32 }} {} fn f(n: N63) -> i32 {{ n{}.x }} MAIN {{ 0 }}",
+            (1..64)
+                .map(|i| format!("struct N{i} {{ a: N{} }}", i - 1))
+                .collect::<String>(),
+            ".a".repeat(63)
+        ))],
+    );
     // Nesting doubles the size at every level: 2^40 scalars. Refused, not built.
     add(
         Unsupported,

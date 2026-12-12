@@ -262,3 +262,30 @@ split: 2a structs with move checking, 2b enums and `match`, 2c references and th
   variables declared inside loops.
 - Every verdict disagreement left is the safe way round: Grapsus says "not supported yet" where
   rustc reports an error (a method call on a struct, `p.0`, a struct named `i32`).
+
+### Second-opinion review of #28
+
+Three reviewers ran about 2,000 programs against rustc. The move checker held on all ~1,600 move
+and `mut` programs. Two findings blocked the merge; both are fixed, with most of the minor ones.
+
+- **The generated struct test tested nothing.** `twice(g, h)` returned `if g.f == h.f { g.f } else
+  { h.f }`, which is `h.f` either way, so nothing that came from `g` was ever printed; and the
+  struct code ran last, after arithmetic that panicked in two thirds of the programs. My
+  "600 generated programs" claim was true and meaningless. The struct part now runs first, uses
+  only literals and operations that cannot fail, prints every field at every step, and combines
+  the two arguments with `^`. My first rewrite repeated the mistake (`g ^ h ^ g` is `h`); caught
+  on reading it back. Check: reading call results from the registers in reverse now breaks all
+  150 generated programs.
+- **A struct literal as a `break` or `return` value inside a condition** (`if break P { .. } {}`)
+  was reported as an error; rustc accepts it. The parser now lifts the no-struct-literal rule
+  inside those values, as rustc does.
+- Also fixed: nesting is refused past 64 levels; the recursive-struct check is linear (it was
+  quadratic: 31.5G instructions at depth 4,000, now 235M); `r#Name` as a type is refused as
+  unsupported instead of reported as an error; a test now has `_: Struct` parameters (the
+  reviewer's mutant that dropped their registers survived every suite; now caught); two refusal
+  messages named the wrong feature.
+- Not fixed, documented in the README: stack use per scalar is 8 bytes, so a large struct kept
+  alive across deep recursion overflows sooner than in rustc's build.
+- Lesson, second time in this project: a test that passes on its first run has to be shown to
+  fail. I planted bugs in the compiler for #28 but never one the generated struct code alone
+  would have to catch.

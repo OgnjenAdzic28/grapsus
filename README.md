@@ -34,12 +34,18 @@ Rules enforced for that subset: names resolve, types match, integer literals fit
 `unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop, a
 variable that is not `mut` is not assigned to again or in part, struct literals name every field
 once, and a struct that has been moved out of a variable is not used again until the variable is
-given a new value. On 771 test programs Grapsus accepts and rejects exactly what `rustc` does.
+given a new value. On 786 test programs Grapsus accepts and rejects exactly what `rustc` does.
 
 Refused as not supported yet, though valid: names from the prelude such as `Some` and `drop`,
 names with characters outside ASCII, tuple and unit structs, `derive`, moving a struct out of a
 field of a variable, struct update syntax `..`, structs passed to or from C functions, and
-functions whose parameters or result hold more than 8 scalar values.
+functions whose parameters or result hold more than 8 scalar values, and structs nested more
+than 64 deep.
+
+A known difference that is not a wrong answer: every scalar value takes an 8-byte stack slot, so a
+function that keeps a large struct alive across a recursive call uses more stack than `rustc`'s
+build and can run out of it sooner. A struct of 64 `u8` fields held across 20,000 recursive calls
+crashes in Grapsus's build and not in `rustc`'s.
 
 One rule is **not** enforced, so Grapsus accepts some programs `rustc` rejects: the lints that
 `rustc` treats as errors for arithmetic certain to fail, such as `255u8 + 1` or `1 / 0`. Grapsus
