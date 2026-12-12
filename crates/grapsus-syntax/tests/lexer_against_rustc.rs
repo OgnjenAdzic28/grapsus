@@ -1,9 +1,16 @@
-//! Compares Grapsus's lexer with `rustc`'s, token by token.
+//! Compares Grapsus's lexer token by token with `ra-ap-rustc_lexer` 0.189.0, a copy of `rustc`'s
+//! lexer published from its repository.
+//!
+//! That copy is newer than `rustc` 1.100, which Grapsus targets, and differs from it: Unicode 18
+//! tables against 17, different handling of emoji in lifetimes and character literals, and
+//! frontmatter, which this test never allows. So passing here shows agreement with the newer
+//! lexer, not with 1.100. See `docs/journal.md`.
 //!
 //! Three sources of input: edge cases written by hand, text generated from fragments that are
 //! lexically interesting, and real Rust files. The real files come from the directories named in
 //! `GRAPSUS_CORPUS` (separated by `:`); `scripts/corpus` fetches the standard library, Hush with
-//! its dependencies, and `rustc`'s own tests. Without the variable only this repository is read.
+//! its dependencies, and `rustc`'s own tests. Without the variable only this repository's crates
+//! are read.
 //!
 //! Lexing has no editions to speak of at this level: the tokens are the same for 2021 and 2024,
 //! and Grapsus does not accept older editions.
@@ -340,7 +347,9 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
         let Ok(kind) = entry.file_type() else { continue };
         if kind.is_dir() {
             let name = entry.file_name();
-            if name != "target" && name != ".git" {
+            // Only version control is skipped. A directory called `target` can hold real source:
+            // the standard library vendors a crate with a `src/target/`.
+            if name != ".git" {
                 rust_files(&path, out);
             }
         } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "rs") {
@@ -353,7 +362,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
 fn real_source() {
     let roots: Vec<PathBuf> = match std::env::var_os("GRAPSUS_CORPUS") {
         Some(dirs) => std::env::split_paths(&dirs).collect(),
-        None => vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")],
+        // The crates, not the repository root, which may hold a build directory.
+        None => vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("..")],
     };
     let mut files = Vec::new();
     for root in &roots {
