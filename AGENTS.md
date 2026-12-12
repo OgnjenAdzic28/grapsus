@@ -18,8 +18,14 @@ targets, the non-goals and the rules for speed claims.
 
 ## Layout
 
-- `crates/grapsus`: the `grapsus` command. It does nothing yet.
-- `crates/grapsus-syntax`: the lexer, tested against `rustc`'s. The parser goes here.
+- `crates/grapsus`: the `grapsus` command. Today: `grapsus check`.
+- `crates/grapsus-syntax`: lexer, syntax tree, parser, diagnostics. The lexer is tested against
+  `rustc`'s.
+- `crates/grapsus-sema`: name resolution and type checking. Its verdicts are tested against
+  `rustc`'s; every new rule or construct gets cases in `tests/verdicts_against_rustc.rs`.
+- A refusal is either `Invalid` (the program breaks a rule, `rustc` rejects it too) or
+  `Unsupported` (Grapsus cannot compile it yet). Never report one as the other, and never accept
+  what is not understood.
 - New crates go under `crates/` and inherit package fields and lints from the workspace
   `Cargo.toml`.
 - `docs/goals.md`: targets and measurement rules.

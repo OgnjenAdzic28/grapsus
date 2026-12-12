@@ -19,6 +19,7 @@ HUSH_REPO=https://github.com/OgnjenAdzic28/hush
 HUSH_COMMIT=5f1d867
 
 [ $# -ge 1 ] || { echo "usage: scripts/corpus <dir> [std|hush|rustc]..." >&2; exit 2; }
+quiet=$(cd "$(dirname "$0")" && pwd)/quiet
 mkdir -p "$1"
 dir=$(cd "$1" && pwd)
 shift
@@ -41,7 +42,7 @@ for part in "$@"; do
         rm -rf "$dir/hush.tmp"
         git clone --quiet "$HUSH_REPO" "$dir/hush.tmp"
         git -C "$dir/hush.tmp" checkout --quiet "$HUSH_COMMIT"
-        (cd "$dir/hush.tmp" && cargo vendor --locked --quiet vendor >/dev/null)
+        (cd "$dir/hush.tmp" && "$quiet" cargo vendor --locked --quiet vendor >/dev/null)
         mv "$dir/hush.tmp" "$dir/hush"
       fi
       ;;

@@ -5,6 +5,17 @@ version = 4
 [[package]]
 name = "grapsus"
 version = "0.0.0"
+dependencies = [
+ "grapsus-sema",
+ "grapsus-syntax",
+]
+
+[[package]]
+name = "grapsus-sema"
+version = "0.0.0"
+dependencies = [
+ "grapsus-syntax",
+]
 
 [[package]]
 name = "grapsus-syntax"

@@ -50,3 +50,33 @@ dated. Anything stated here as working was checked, and says how.
   lexers are run on the same text; only `rustc` 1.100.0 itself can.
 - Not done by the lexer, on purpose: joining operators, checking literal contents, editions before
   2021, and source loading (`rustc` drops a byte order mark and turns CRLF into LF first).
+
+## 2026-12-12: rung 1, the front end
+
+- `grapsus-syntax` gained a parser and syntax tree for the first subset, `grapsus-sema` resolves
+  names and checks types, and `grapsus check --edition 2024 file.rs` runs both. Exit status 1
+  means the program breaks a rule, 3 means Grapsus does not support it yet.
+- The check: `crates/grapsus-sema/tests/verdicts_against_rustc.rs` runs 557 small programs
+  through `rustc` (a real build to an object file) and through Grapsus, and both have to give the
+  verdict written next to the program. All agree.
+- Things `rustc` taught me through that test, each now a test case:
+  - A cast decides the type of a literal it applies to directly, so `256 as u8` is an error and
+    `-1 as u8` is too. I had it backwards. The hint passes through parentheses, unary operators
+    and the last expression of a block, but not through `if` branches or arithmetic.
+  - `cargo check`-style runs miss the arithmetic-overflow lints; only a build to an object file
+    reports them. The test uses the build.
+  - `!` has no arithmetic but can be negated with `!` and compared with `!`.
+  - `!` is accepted as a type everywhere in 1.100, not only as a return type.
+  - Parameter names in a foreign declaration may repeat.
+  - Unbalanced brackets are reported before anything is parsed.
+- Found by a stress case, not by `rustc`: a chain of 500 operators overflowed the checker's stack
+  on a 2 MiB test thread. Parsing and checking now run on a thread with a large stack, and the
+  parser bounds both nesting (150) and chain length (500), refusing more as unsupported.
+- Decided: assignment to a non-`mut` variable is not checked in the type checker. `rustc` allows
+  it in unreachable code, so it has to be judged on the control-flow graph, which arrives with
+  code generation.
+- Panics: Grapsus assumes `panic=abort`. A `no_std` program cannot be built by `rustc` any other
+  way on stable, and unwinding is far off.
+- Shared target directory trap: `scripts/quiet` shares one `target` between worktrees, and a stale
+  build of a crate with the same name made `cargo` report missing modules once. Touching the
+  crate's `lib.rs` fixed it. If it recurs, give worktrees their own target directory.

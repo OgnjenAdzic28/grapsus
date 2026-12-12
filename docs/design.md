@@ -35,7 +35,10 @@ Until then, test programs are `#![no_std]` and `#![no_main]`, use only what the 
 in (primitive types and operators, their own structs, enums, functions and traits) and reach the
 outside through `extern "C"` calls into the system C library. `rustc` compiles the same files, so
 they can be compared. Any path into `core` is rejected with an error until Grapsus compiles
-`core`.
+`core`, with one exception that `rustc` forces: a `no_std` program must have a
+`#[panic_handler]`, and its parameter has the type `&core::panic::PanicInfo`. Grapsus accepts
+exactly that spelling, and only if the handler ignores the argument (`_`), so nothing about the
+type has to be understood. Panics abort; there is no unwinding.
 
 ## 2. Procedural macros and build scripts
 
@@ -147,7 +150,7 @@ test dependency only. Parsing, type checking and borrow checking are measured by
 | Rung | Reached when |
 |---|---|
 | 0, reached | Every Rust source file in Hush, its dependencies and the standard library lexes to the same tokens as `rustc`'s lexer |
-| 1 | `no_std` programs with integers, booleans, functions and control flow build to native executables that behave as `rustc`'s do |
+| 1, front end done | `no_std` programs with integers, booleans, functions and control flow build to native executables that behave as `rustc`'s do |
 | 2 | Structs, enums, `match`, tuples, arrays, references, with borrow checking enforced |
 | 3 | Traits, generics, closures, `macro_rules!`, modules across files |
 | 4 | `core` compiles and its own tests pass |
