@@ -24,9 +24,15 @@ pub fn parse(src: &str) -> Result<Ast, Diagnostic> {
         depth: 0,
         in_condition: false,
         in_cast_type: false,
+        expr_depths: Vec::new(),
+        block_depths: Vec::new(),
+        too_deep: None,
     };
     crate::on_deep_stack(move || {
         parser.file()?;
+        if let Some(span) = parser.too_deep {
+            return Err(Diagnostic::unsupported(span, "code nested this deeply"));
+        }
         Ok(parser.ast)
     })
 }
@@ -43,7 +49,14 @@ struct Tok {
 
 fn significant_tokens(src: &str) -> Result<Vec<Tok>, Diagnostic> {
     let mut tokens: Vec<Tok> = Vec::new();
-    let mut offset = lexer::shebang_len(src).unwrap_or(0) as u32;
+    // rustc drops a byte order mark, then an interpreter line, before it lexes.
+    let mut offset = if src.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    offset += lexer::shebang_len(&src[offset..]).unwrap_or(0);
+    let mut offset = offset as u32;
     let mut after_trivia = true;
     for token in lexer::tokenize(&src[offset as usize..]) {
         let span = Span::new(offset, offset + token.len);
@@ -148,9 +161,10 @@ const KEYWORDS: &[&str] = &[
 /// pathological file gets an error and not a stack overflow.
 const MAX_DEPTH: u32 = 150;
 
-/// How many operators one chain such as `a + b + c + ...` may have. Such a chain nests to the
-/// left, one level per operator, without passing through the depth check above.
-const MAX_CHAIN: u32 = 500;
+/// How deep the finished syntax tree may be. A chain such as `a + b + c + ...` adds a level per
+/// operator without recursing in the parser, so the tree is measured as it is built. Everything
+/// after the parser walks the tree recursively and relies on this bound.
+const MAX_TREE_DEPTH: u32 = 600;
 
 struct Parser<'s> {
     src: &'s str,
@@ -163,6 +177,11 @@ struct Parser<'s> {
     in_condition: bool,
     /// Parsing the type of an `as` cast, where a `<` after it is an error and not generics.
     in_cast_type: bool,
+    /// The depth of the tree under each expression and block, by index.
+    expr_depths: Vec<u32>,
+    block_depths: Vec<u32>,
+    /// Where the tree first went past [`MAX_TREE_DEPTH`], if it did.
+    too_deep: Option<Span>,
 }
 
 type Parsed<T> = Result<T, Diagnostic>;
@@ -298,6 +317,15 @@ impl Parser<'_> {
                     return Err(Diagnostic::invalid(
                         tok.span,
                         "expected identifier, found reserved identifier `_`",
+                    ));
+                }
+                // rustc treats two spellings of a name as the same name when they normalize to
+                // the same characters (NFC). Grapsus compares the text as written, so it only
+                // takes names where the two cannot differ.
+                if !text.is_ascii() {
+                    return Err(Diagnostic::unsupported(
+                        tok.span,
+                        "names with characters outside ASCII",
                     ));
                 }
                 self.pos += 1;
@@ -756,6 +784,18 @@ impl Parser<'_> {
         }
         let end = self.bump().span;
         self.in_condition = was_in_condition;
+        let below = stmts
+            .iter()
+            .filter_map(|stmt| match stmt {
+                Stmt::Let { init, .. } => *init,
+                Stmt::Semi(expr) | Stmt::Expr(expr) => Some(*expr),
+            })
+            .chain(tail)
+            .map(|expr| self.expr_depths[expr.0 as usize])
+            .max()
+            .unwrap_or(0);
+        self.note_depth(below + 1, start);
+        self.block_depths.push(below + 1);
         self.ast.blocks.push(Block {
             stmts,
             tail,
@@ -814,8 +854,45 @@ impl Parser<'_> {
     // Expressions.
 
     fn push(&mut self, kind: ExprKind, span: Span) -> ExprId {
+        let expr = |id: &ExprId| self.expr_depths[id.0 as usize];
+        let block = |id: &BlockId| self.block_depths[id.0 as usize];
+        let below = match &kind {
+            ExprKind::Int(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Unit
+            | ExprKind::Name(_)
+            | ExprKind::Continue
+            | ExprKind::Break(None)
+            | ExprKind::Return(None) => 0,
+            ExprKind::Unary(_, inner)
+            | ExprKind::Cast(inner, _)
+            | ExprKind::Paren(inner)
+            | ExprKind::Break(Some(inner))
+            | ExprKind::Return(Some(inner)) => expr(inner),
+            ExprKind::Binary(_, lhs, rhs) | ExprKind::Assign(lhs, rhs) | ExprKind::AssignOp(_, lhs, rhs) => {
+                expr(lhs).max(expr(rhs))
+            }
+            ExprKind::Call(callee, args) => args.iter().map(expr).fold(expr(callee), u32::max),
+            ExprKind::Block(body) | ExprKind::Unsafe(body) | ExprKind::Loop { body } => block(body),
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => expr(cond)
+                .max(block(then))
+                .max(otherwise.as_ref().map_or(0, expr)),
+            ExprKind::While { cond, body } => expr(cond).max(block(body)),
+        };
+        self.note_depth(below + 1, span);
+        self.expr_depths.push(below + 1);
         self.ast.exprs.push(Expr { kind, span });
         ExprId(self.ast.exprs.len() as u32 - 1)
+    }
+
+    fn note_depth(&mut self, depth: u32, span: Span) {
+        if depth > MAX_TREE_DEPTH && self.too_deep.is_none() {
+            self.too_deep = Some(span);
+        }
     }
 
     fn span_from(&self, start: Span) -> Span {
@@ -990,12 +1067,7 @@ impl Parser<'_> {
         let start = self.here();
         let mut lhs = self.cast()?;
         let mut last_was_comparison = false;
-        let mut chain = 0;
         while let Some((Infix::Binary(op), len)) = self.infix() {
-            chain += 1;
-            if chain > MAX_CHAIN {
-                return self.unsupported("a chain of this many operators");
-            }
             let precedence = Self::precedence(op);
             if precedence < min {
                 break;
@@ -1017,12 +1089,7 @@ impl Parser<'_> {
     fn cast(&mut self) -> Parsed<ExprId> {
         let start = self.here();
         let mut expr = self.unary()?;
-        let mut chain = 0;
         while self.eat_word("as") {
-            chain += 1;
-            if chain > MAX_CHAIN {
-                return self.unsupported("a chain of this many casts");
-            }
             let was_in_cast_type = std::mem::replace(&mut self.in_cast_type, true);
             let ty = self.ty();
             self.in_cast_type = was_in_cast_type;
@@ -1450,12 +1517,37 @@ mod tests {
     }
 
     #[test]
-    fn operator_chains_are_bounded() {
+    fn the_depth_of_the_tree_is_bounded_however_it_is_built() {
         let chain = |count| format!("fn f() {{ let x = 1{}; }}", " + 1".repeat(count));
         assert!(parse(&chain(500)).is_ok());
-        assert_eq!(refusal(&chain(501)), Reason::Unsupported);
         assert_eq!(refusal(&chain(100_000)), Reason::Unsupported);
         let casts = format!("fn f() {{ let x = 1{}; }}", " as u8".repeat(100_000));
         assert_eq!(refusal(&casts), Reason::Unsupported);
+        // Chains inside parentheses inside chains: each level alone is within the limits.
+        let mut nested = "1".to_string();
+        for _ in 0..100 {
+            nested = format!("({nested}{})", " + 1 * 2 - 3".repeat(100));
+        }
+        assert_eq!(
+            refusal(&format!("fn f() {{ let x = {nested}; }}")),
+            Reason::Unsupported
+        );
+    }
+
+    #[test]
+    fn a_byte_order_mark_and_an_interpreter_line_are_skipped() {
+        assert!(parse("\u{feff}fn f() {}").is_ok());
+        assert!(parse("\u{feff}#!/usr/bin/env run\nfn f() {}").is_ok());
+        assert!(parse("#!/usr/bin/env run\nfn f() {}").is_ok());
+        assert_eq!(refusal("fn f() {}\u{feff}"), Reason::Invalid);
+    }
+
+    #[test]
+    fn names_outside_ascii_are_not_supported() {
+        assert_eq!(refusal("fn caf\u{e9}() {}"), Reason::Unsupported);
+        assert_eq!(
+            refusal("fn f() { let caf\u{65}\u{301} = 1; }"),
+            Reason::Unsupported
+        );
     }
 }

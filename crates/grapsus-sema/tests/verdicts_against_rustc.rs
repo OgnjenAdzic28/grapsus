@@ -473,8 +473,7 @@ fn cases() -> Vec<(Verdict, String)> {
         ],
     );
 
-    // The longest operator chain and the deepest nesting the parser lets through must not
-    // overflow the checker's stack; one more of either is refused.
+    // Deep but allowed trees must not overflow the checker's stack.
     add(
         Accept,
         &[
@@ -484,10 +483,11 @@ fn cases() -> Vec<(Verdict, String)> {
     );
     add(
         Unsupported,
-        &[
-            body(&format!("let x = 1{}; x", " + 0".repeat(501))),
-            body(&format!("let x = {}1{}; x", "(".repeat(200), ")".repeat(200))),
-        ],
+        &[body(&format!(
+            "let x = {}1{}; x",
+            "(".repeat(200),
+            ")".repeat(200)
+        ))],
     );
 
     // Rules Grapsus does not enforce yet. See the module documentation.
@@ -723,6 +723,100 @@ fn cases() -> Vec<(Verdict, String)> {
         .map(items),
     );
     add(KnownGap, &["MAIN { let x = 1; x += 1; x }"].map(items));
+
+    // Unreachable code. rustc decides the type of a block with no final expression from whether
+    // a statement in it never completes, and it starts that question afresh for every
+    // expression: `return 1; {}` is an error because the `{}` is a `()`.
+    add(
+        Accept,
+        &[
+            "fn f() -> i32 { return 1; ; }",
+            "fn f() -> i32 { return 1; {}; }",
+            "fn f() -> i32 { let x: i32 = { return 1; {}; }; x }",
+            "fn f() -> i32 { if true { return 1; {}; } else { 2 } }",
+            "fn f() -> i32 { loop { return 1; {} } }",
+            "fn f() -> i32 { { return 1; }; }",
+            "fn f() -> i32 { { { return 1; } } }",
+            "fn f() -> i32 { { { return 1; }; } }",
+            "fn f() -> i32 { unsafe { return 1; } }",
+            "fn f() -> i32 { unsafe { return 1; }; }",
+            "fn f() -> i32 { let _a = 1; return 1; }",
+            "fn f() -> i32 { return 1; let _a = 1; }",
+            "fn f() -> i32 { loop {} }",
+            "fn f() -> i32 { loop { loop {} } }",
+            "fn f() -> i32 { loop { break; } loop {} }",
+            "fn f() -> i32 { while true { loop {} } loop {} }",
+            "fn f() -> i32 { if true { loop {} } loop {} }",
+            "fn f() -> i32 { let x = 1; if x == 1 { return 2; } else { loop {} } }",
+            "fn f() -> i32 { let x = 1; if x == 1 { return 2; } else { loop {} }; }",
+            "fn f() -> i32 { let x = 1; { if x == 1 { return 2; } else { loop {} } } }",
+            "fn f() -> i32 { let _b = (return 1) && true; }",
+            "fn f() -> i32 { g(return 1); } fn g(_: i32) {}",
+            "fn f() -> i32 { g(return 1) } fn g(_: i32) -> i32 { 1 }",
+            "fn f() -> i32 { let mut x = 1; x = return 2; }",
+            "fn f() -> i32 { loop { break return 1; } }",
+            "fn f() -> i32 { if { return 1; } { 1 } else { 2 } }",
+            "MAIN { let drop = 1; drop }",
+            "fn drop(x: i32) -> i32 { x } MAIN { drop(1) }",
+            "fn Some(x: i32) -> i32 { x } MAIN { Some(1) }",
+        ]
+        .map(items),
+    );
+    add(
+        Invalid,
+        &[
+            "fn f() -> i32 { return 1; {} }",
+            "fn f() -> i32 { loop {} {} }",
+            "fn f() -> i32 { return 1; if true {} }",
+            "fn f() -> i32 { return 1; while true {} }",
+            "fn f() -> i32 { return 1; loop { break; } }",
+            "fn f() -> i32 { return 1; unsafe {} }",
+            "fn f() -> i32 { return 1; () }",
+            "fn f() -> i32 { return 1; {} {} }",
+            "fn f() -> i32 { let x: i32 = { return 1; {} }; x }",
+            "fn f() -> i32 { if true { return 1; {} } else { 2 } }",
+            "fn f() -> i32 { { return 1; } {} }",
+            "fn f() -> i32 { if true { return 1; } else { return 2; } {} }",
+            "fn f() -> i32 { return 1; let _a: i32 = {}; }",
+            "fn f() -> i32 { while true { loop {} } }",
+            "fn f() -> i32 { true && return 1; }",
+            "fn f() -> i32 { (true && return 1); }",
+            "fn f() -> i32 { let _b = true && return 1; }",
+            "fn f() -> i32 { g(return 1) } fn g(_: i32) {}",
+            "fn f() -> i32 { let mut x = 1; x += { return 2; }; }",
+            "fn f() -> i32 { while { return 1; } {} }",
+            "fn f() -> i32 { while (return 1) {} }",
+            "fn f() -> i32 { if (return 1) {} }",
+            "fn f() -> i32 { if { return 1; } {} else {} }",
+            "MAIN { nope(1); 0 }",
+        ]
+        .map(items),
+    );
+    add(
+        Unsupported,
+        &[
+            "fn f() -> i32 { (return 1, ).0 }",
+            "fn f() -> i32 { let _x: i32 = (return 2) as i32; }",
+            "fn f() -> i32 { return { return 1; }; }",
+            "fn f() -> i32 { loop { break { return 1; }; } }",
+            "fn f() -> i32 { let _x: () = loop { break { return 1; }; }; }",
+            "fn f() -> i32 { !return 1; }",
+            "fn f() -> i32 { let _x = !return 1; }",
+            "MAIN { drop(1); 0 }",
+            "MAIN { let _x = Some(1); 0 }",
+        ]
+        .map(items),
+    );
+
+    // What rustc does to the file before lexing it, and names Grapsus does not take yet.
+    add(
+        Accept,
+        &[
+            format!("\u{feff}{}", body("0")),
+            format!("#!/usr/bin/env run\n{}", body("0")),
+        ],
+    );
+    add(Unsupported, &[body("let caf\u{e9} = 1; caf\u{e9}")]);
     cases
 }
 
@@ -813,4 +907,19 @@ fn verdicts_match_rustc() {
         "{} programs: Grapsus and rustc agree on every verdict",
         cases.len()
     );
+}
+
+/// Trees too deep for the checker are refused by the parser, whatever mix of nesting and operator
+/// chains builds them. Not compared with `rustc`, which may itself give up on such input.
+#[test]
+fn trees_too_deep_are_refused_without_crashing() {
+    let mut nested = "1".to_string();
+    for _ in 0..140 {
+        nested = format!("({nested}{})", " + 1 * 2 - 3".repeat(100));
+    }
+    let chain = format!("1{}", " + 0".repeat(50_000));
+    for expr in [nested, chain] {
+        let (verdict, message) = grapsus_verdict(&body(&format!("let x = {expr}; x")));
+        assert_eq!(verdict, Unsupported, "{message}");
+    }
 }

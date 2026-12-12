@@ -109,6 +109,60 @@ impl Program<'_> {
 
 type Checked<T> = Result<T, Diagnostic>;
 
+/// The functions and enum variants that `core`'s prelude puts in scope in every edition 2024
+/// crate, `no_std` or not. Read off `library/core/src/prelude` in the 1.100.0 source. A name
+/// here that the program does not define itself is valid Rust that Grapsus cannot compile yet;
+/// any other unknown name is an error.
+const PRELUDE_VALUES: &[&str] = &[
+    "drop",
+    "align_of",
+    "align_of_val",
+    "size_of",
+    "size_of_val",
+    "None",
+    "Some",
+    "Err",
+    "Ok",
+];
+
+/// The same for types and traits.
+const PRELUDE_TYPES: &[&str] = &[
+    "Copy",
+    "Send",
+    "Sized",
+    "Sync",
+    "Unpin",
+    "Drop",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "AsyncFn",
+    "AsyncFnMut",
+    "AsyncFnOnce",
+    "Clone",
+    "Eq",
+    "Ord",
+    "PartialEq",
+    "PartialOrd",
+    "AsMut",
+    "AsRef",
+    "From",
+    "Into",
+    "Default",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Extend",
+    "IntoIterator",
+    "Iterator",
+    "Option",
+    "Result",
+    "FromIterator",
+    "TryFrom",
+    "TryInto",
+    "Future",
+    "IntoFuture",
+];
+
 /// Checks a parsed edition 2024 program.
 pub fn check<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
     grapsus_syntax::on_deep_stack(|| check_program(src, ast))
@@ -243,6 +297,10 @@ fn resolve_ty(src: &str, ty: &Type) -> Checked<Ty> {
                 }
                 "char" => Err(Diagnostic::unsupported(ty.span, "`char`")),
                 "str" => Err(Diagnostic::unsupported(ty.span, "`str`")),
+                _ if PRELUDE_TYPES.contains(&name) => Err(Diagnostic::unsupported(
+                    ty.span,
+                    format!("`{name}` from the prelude"),
+                )),
                 _ => Err(Diagnostic::invalid(
                     ty.span,
                     format!("cannot find type `{name}` in this scope"),
@@ -696,6 +754,12 @@ impl<'p, 'a> FnChecker<'p, 'a> {
         if let Some(&id) = self.by_name.get(text) {
             return Ok(Res::Fn(id));
         }
+        if PRELUDE_VALUES.contains(&text) {
+            return Err(Diagnostic::unsupported(
+                name.span,
+                format!("`{text}` from the prelude"),
+            ));
+        }
         Err(Diagnostic::invalid(
             name.span,
             format!("cannot find value `{text}` in this scope"),
@@ -773,11 +837,28 @@ impl<'p, 'a> FnChecker<'p, 'a> {
     /// of a block, and nowhere else: in `(255 + 1) as u8` and in `if c { 256 } else { 0 } as u8`
     /// the literals are `i32`. Each of these was checked against `rustc`.
     fn expr_hinted(&mut self, id: ExprId, hint: Option<IntTy>) -> Checked<Infer> {
+        // As in rustc, every expression starts with a clean slate and adds what it finds to
+        // what was known before. Without this, the `{}` in `return 1; {}` would see the
+        // `return`, take type `!`, and be accepted as the value of a function returning `i32`.
+        let diverged_before = std::mem::replace(&mut self.diverges, false);
         let ty = self.expr_kind(id, hint)?;
         if self.resolve(ty) == NEVER {
             self.diverges = true;
         }
         self.types.insert(id, ty);
+        self.diverges |= diverged_before;
+        Ok(ty)
+    }
+
+    /// Checks a block that is an expression of its own to rustc though not a separate node in
+    /// Grapsus's tree: the body of an `if`, `while` or `loop`.
+    fn nested_block(&mut self, id: BlockId) -> Checked<Infer> {
+        let diverged_before = std::mem::replace(&mut self.diverges, false);
+        let ty = self.block(id)?;
+        if self.resolve(ty) == NEVER {
+            self.diverges = true;
+        }
+        self.diverges |= diverged_before;
         Ok(ty)
     }
 
@@ -934,7 +1015,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 let cond_ty = self.expr(*cond)?;
                 self.coerce(cond_ty, BOOL, self.ast().expr(*cond).span)?;
                 let cond_diverges = std::mem::replace(&mut self.diverges, false);
-                let then_ty = self.block(*then)?;
+                let then_ty = self.nested_block(*then)?;
                 let then_diverges = std::mem::replace(&mut self.diverges, false);
                 let Some(otherwise) = otherwise else {
                     self.coerce(then_ty, UNIT, self.ast().block(*then).span)?;
@@ -957,7 +1038,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 self.loops.pop();
                 self.coerce(cond_ty, BOOL, self.ast().expr(*cond).span)?;
                 self.loops.push(LoopCtx::While);
-                let body_ty = self.block(*body)?;
+                let body_ty = self.nested_block(*body)?;
                 self.loops.pop();
                 self.coerce(body_ty, UNIT, self.ast().block(*body).span)?;
                 // A `while` can always end, so nothing after it is unreachable because of it.
@@ -969,7 +1050,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                     ty: None,
                     broken: false,
                 });
-                let body_ty = self.block(*body)?;
+                let body_ty = self.nested_block(*body)?;
                 let Some(LoopCtx::Loop { ty, broken }) = self.loops.pop() else {
                     unreachable!()
                 };
