@@ -374,6 +374,92 @@ fn written() -> Vec<String> {
          0",
     );
 
+    // Structs. Each is taken apart into its scalar fields, so these check that every field
+    // lands in the right place on the way in and out of variables, calls, branches and loops,
+    // in the order rustc evaluates them.
+    let structs = "struct P { x: i32, y: i32 }
+         struct Mixed { a: i8, b: u16, c: bool, d: i64, e: u8, f: i32, g: u64, h: bool }
+         struct In { a: i16, b: u8 }
+         struct Out { first: In, n: i64, second: In }
+         struct Empty {}
+         struct WithUnit { u: (), v: u32 }
+         fn say(n: i32) -> i32 { show(n as i64); n }
+         fn sum2(p: P, extra: i32) -> i32 { p.x * 1000 + p.y * 100 + extra }
+         fn skip(_: P, a: i32, _: P, b: i32) -> i32 { a * 10 + b }
+         fn skip_in(_: In, a: i32, _: In, b: i8) -> i32 { a * 10 + b as i32 }
+         fn make(x: i32, y: i32) -> P { P { x, y } }
+         fn swap(p: P) -> P { P { x: p.y, y: p.x } }
+         fn sum(p: P) -> i32 { p.x + p.y }
+         fn mixed(seed: i64) -> Mixed {
+             Mixed { h: seed % 2 == 0, g: (seed as u64) * 3, f: -(seed as i32), e: (seed as u8) ^ 255,
+                     d: seed * -7, c: seed > 2, b: (seed as u16) * 1000, a: -(seed as i8) }
+         }
+         fn show_mixed(m: Mixed) {
+             show(m.a as i64); show(m.b as i64); show_b(m.c); show(m.d); show(m.e as i64); show(m.f as i64);
+             show_u(m.g); show_b(m.h);
+         }
+         fn nested(k: i64) -> Out { Out { second: In { b: k as u8, a: -(k as i16) }, n: k * 100, first: In { a: k as i16, b: 7 } } }
+         fn fib_pair(n: u32) -> P { if n == 0 { P { x: 0, y: 1 } } else { let p = fib_pair(n - 1); P { x: p.y, y: p.x + p.y } } }";
+    add(
+        structs,
+        "let p = P { y: 2, x: 1 }; show(p.x as i64); show(p.y as i64);
+         let x = 5; let y = 6; let q = P { x, y }; show(sum(q) as i64);
+         let r = swap(make(3, 4)); show(r.x as i64); show(r.y as i64);
+         show_mixed(mixed(3)); show_mixed(mixed(-4)); show_mixed(mixed(0));
+         let m = mixed(9); let m2 = m; show_mixed(m2);
+         let o = nested(5); show(o.first.a as i64); show(o.first.b as i64); show(o.n); show(o.second.a as i64); show(o.second.b as i64);
+         let mut o = nested(2); o.second.a = 99; o.first = In { b: 1, a: 2 }; o.n += 5;
+         show(o.first.a as i64); show(o.first.b as i64); show(o.n); show(o.second.a as i64); show(o.second.b as i64);
+         show(nested(3).second.a as i64); show(make(8, 9).y as i64);
+         let f = fib_pair(40); show(f.x as i64); show(f.y as i64);
+         let e = Empty {}; let e2 = e; let w = WithUnit { v: 4, u: () }; w.u; show(w.v as i64);
+         0",
+    );
+    // Order: fields are computed in the order written, whatever order they were declared in,
+    // and a variable read in one field keeps that value when a later field changes it.
+    add(
+        structs,
+        "let p = P { y: say(1), x: say(2) }; show(p.x as i64); show(p.y as i64);
+         let mut a = 10; let q = P { x: a, y: { a = 20; a } }; show(q.x as i64); show(q.y as i64);
+         let mut p = P { x: 1, y: 2 }; p = P { x: p.y, y: p.x }; show(p.x as i64); show(p.y as i64);
+         let mut p = P { x: 1, y: 2 }; let s = sum({ let old = p; p = P { x: 100, y: 200 }; old }) + p.x; show(s as i64);
+         let mut p = P { x: 3, y: 4 }; let t = sum2(p, { p = P { x: 50, y: 60 }; p.x }); show(t as i64);
+         let mut p = P { x: 1, y: 1 }; p.x = p.y + { p.y = 7; p.y }; show(p.x as i64); show(p.y as i64);
+         let mut p = P { x: 1, y: 1 }; p.x += { p.x = 30; 2 }; show(p.x as i64);
+         0",
+    );
+    add(
+        structs,
+        "let c = i32_(3);
+         let p = if c > 2 { P { x: 1, y: 2 } } else { P { x: 3, y: 4 } }; show(p.y as i64);
+         let q = if c < 2 { make(1, 1) } else { swap(p) }; show(q.x as i64); show(q.y as i64);
+         let mut n = 0; let found = loop { n += 1; if n * n > 50 { break P { x: n, y: n * n }; } }; show(found.x as i64); show(found.y as i64);
+         let mut acc = P { x: 0, y: 1 }; let mut i = 0;
+         while i < 10 { let next = P { x: acc.y, y: acc.x + acc.y }; acc = next; i += 1; }
+         show(acc.x as i64); show(acc.y as i64);
+         let mut cur = make(1, 2); let mut k = 0;
+         loop { let old = cur; cur = swap(old); k += 1; if k == 3 { break; } }
+         show(cur.x as i64);
+         let b = { let inner = make(4, 5); inner }; show(b.y as i64);
+         0",
+    );
+    // A parameter bound to `_` still takes its registers: the ones after it must not shift.
+    add(
+        structs,
+        "show(skip(make(1, 2), 3, swap(make(4, 5)), 6) as i64);
+         show(skip_in(In { a: 1, b: 2 }, 7, In { b: 3, a: 4 }, -5) as i64);
+         0",
+    );
+    // A panic while a struct is being built stops at once, with what was printed before it.
+    add(
+        structs,
+        "let p = P { x: say(1), y: say(2147483647) + say(1) }; show(p.x as i64); 0",
+    );
+    add(structs, "let m = mixed(200); show_mixed(m); 0");
+    add(
+        structs,
+        "let o = nested(1); let k = o.first.a * i16_(30000); show(k as i64); 0",
+    );
     // Deep recursion. A frame must not grow with the amount of code in the function: these ran
     // out of stack when every temporary had a slot of its own. The depths are ones rustc's
     // build reaches with room to spare.
@@ -564,8 +650,63 @@ impl Generator {
         }
     }
 
+    /// A struct of random scalar fields, built in a shuffled order, passed through a function,
+    /// changed a field at a time and combined with another, printing every field at each step.
+    /// It comes first in the program, before any arithmetic that might panic, and uses only
+    /// literals and operations that cannot fail, so it always runs.
+    fn struct_part(&mut self) -> (String, String) {
+        // At most four fields, so that `mix` takes at most the eight values that fit in registers.
+        let fields: Vec<usize> = (0..2 + self.random.below(3))
+            .map(|_| self.random.below(TYPES.len()))
+            .collect();
+        let declared: Vec<String> = fields
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| format!("f{i}: {}", TYPES[*ty].0))
+            .collect();
+        // Every field of the result depends on both arguments, so a field of either that arrived
+        // in the wrong register shows up. (An earlier version returned `g ^ h ^ g`, which is `h`
+        // whatever `g` holds, and so tested nothing about `g`.)
+        let mixed: Vec<String> = (0..fields.len())
+            .map(|i| format!("f{i}: g.f{i} ^ h.f{i}"))
+            .collect();
+        let items = format!(
+            "struct G {{ {} }}\nfn pass(g: G) -> G {{ g }}\nfn mix(g: G, h: G) -> G {{ G {{ {} }} }}\nfn show_g(g: G) {{ {} }}",
+            declared.join(", "),
+            mixed.join(", "),
+            (0..fields.len())
+                .map(|i| format!("show(g.f{i} as i64);"))
+                .collect::<String>()
+        );
+        let mut order: Vec<usize> = (0..fields.len()).collect();
+        for i in (1..order.len()).rev() {
+            order.swap(i, self.random.below(i + 1));
+        }
+        let inits: Vec<String> = order
+            .iter()
+            .map(|i| format!("f{i}: {}", self.literal(fields[*i])))
+            .collect();
+        let mut part = format!(
+            "let mut g = pass(G {{ {} }});\nshow_g(pass(G {{ {} }}));\n",
+            inits.join(", "),
+            inits.join(", ")
+        );
+        let changed = self.random.below(fields.len());
+        part += &format!("g.f{changed} = {};\n", self.literal(fields[changed]));
+        part += "let k = pass(g);\n";
+        for i in 0..fields.len() {
+            part += &format!("show(k.f{i} as i64);\n");
+        }
+        let others: Vec<String> = (0..fields.len())
+            .map(|i| format!("f{i}: {}", self.literal(fields[i])))
+            .collect();
+        part += &format!("show_g(mix(pass(k), G {{ {} }}));\n", others.join(", "));
+        (items, part)
+    }
+
     fn program(&mut self) -> String {
         self.variables.clear();
+        let (items, struct_part) = self.struct_part();
         let mut body = String::new();
         for index in 0..12 {
             let ty = self.random.below(TYPES.len());
@@ -605,7 +746,7 @@ impl Generator {
             }
         }
         body += "0";
-        program("", &body)
+        program(&items, &format!("{struct_part}{body}"))
     }
 }
 

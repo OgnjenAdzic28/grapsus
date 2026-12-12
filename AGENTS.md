@@ -25,7 +25,8 @@ targets, the non-goals and the rules for speed claims.
   `rustc`'s.
 - `crates/grapsus-sema`: name resolution and type checking.
 - `crates/grapsus-ir`: the control-flow graph each function is lowered to, and the rules judged
-  on it. Its module documentation defines what every operation means.
+  on it (`mut`, moves). Structs are taken apart into scalars here. Its module documentation
+  defines what every operation means.
 - `crates/grapsus-codegen`: arm64 machine code and the Mach-O object file.
 - Every new rule or construct gets cases in both tests above before it is called done. Probe
   `rustc` for the verdict first; do not write down what you believe it is.

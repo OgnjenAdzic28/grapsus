@@ -54,11 +54,11 @@ pub enum Function {
 pub struct Body {
     pub name: String,
     pub role: Role,
-    /// The locals that receive the arguments, in order. Arguments of type `()` take no part in
-    /// a call and are not listed.
+    /// The locals that receive the arguments, in order: one per scalar of each parameter, so a
+    /// struct parameter has one per field and a `()` parameter none.
     pub params: Vec<Local>,
-    /// The type of every local. Only integers and `bool`: values of type `()` and `!` need no
-    /// storage and never become locals.
+    /// The type of every local. Only integers and `bool`: a struct is split into one local per
+    /// scalar field, and values of type `()` and `!` need no storage.
     pub locals: Vec<Ty>,
     /// Block 0 is where the function starts.
     pub blocks: Vec<Block>,
@@ -121,13 +121,16 @@ pub enum Term {
         then: BlockId,
         otherwise: BlockId,
     },
-    Return(Operand),
-    /// Calls `fns[callee]`. `dest` receives the result unless its type is `()` or `!`. `next` is
-    /// where execution continues, or `None` if the callee never returns.
+    /// Returns the function's result: one operand per scalar a value of its type is made of
+    /// (none for `()`, one for an integer, one per field for a struct of integers).
+    Return(Vec<Operand>),
+    /// Calls `fns[callee]`. `dest` receives the scalars of the result, in the same order as
+    /// [`Term::Return`] gives them. `next` is where execution continues, or `None` if the callee
+    /// never returns.
     Call {
         callee: usize,
         args: Vec<Operand>,
-        dest: Option<Local>,
+        dest: Vec<Local>,
         next: Option<BlockId>,
     },
     /// Ends a block that cannot be reached.

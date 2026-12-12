@@ -151,7 +151,7 @@ test dependency only. Parsing, type checking and borrow checking are measured by
 |---|---|
 | 0, not reached: matches a newer lexer than 1.100's, see the journal | Every Rust source file in Hush, its dependencies and the standard library lexes to the same tokens as `rustc`'s lexer |
 | 1, reached on arm64 macOS | `no_std` programs with integers, booleans, functions and control flow build to native executables that behave as `rustc`'s do |
-| 2 | Structs, enums, `match`, tuples, arrays, references, with borrow checking enforced |
+| 2, structs done | Structs, enums, `match`, tuples, arrays, references, with borrow checking enforced |
 | 3 | Traits, generics, closures, `macro_rules!`, modules across files |
 | 4 | `core` compiles and its own tests pass |
 | 5 | `alloc` and `std` compile; a normal `fn main` with `println!` works |

@@ -15,7 +15,7 @@ use std::collections::{HashMap, HashSet};
 use grapsus_syntax::ast::*;
 use grapsus_syntax::diagnostic::{Diagnostic, Span};
 
-use crate::ty::{IntTy, Ty};
+use crate::ty::{IntTy, StructId, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FnId(pub u32);
@@ -62,6 +62,13 @@ pub enum FnKind {
     Foreign { safe: bool },
 }
 
+/// A struct with named fields, in the order they were declared.
+#[derive(Debug)]
+pub struct StructDef {
+    pub name: Ident,
+    pub fields: Vec<(Ident, Ty)>,
+}
+
 #[derive(Debug)]
 pub struct FnDef {
     pub name: Ident,
@@ -76,15 +83,35 @@ pub struct Program<'a> {
     pub src: &'a str,
     pub ast: &'a Ast,
     pub fns: Vec<FnDef>,
+    pub structs: Vec<StructDef>,
     pub main: FnId,
     pub panic_handler: FnId,
     expr_types: Vec<Option<Ty>>,
     names: Vec<Option<Res>>,
     bindings: HashMap<u32, LocalId>,
     negated_literals: HashSet<ExprId>,
+    struct_by_name: HashMap<&'a str, StructId>,
 }
 
 impl Program<'_> {
+    /// The position of a field among its struct's declared fields.
+    pub fn field_index(&self, id: StructId, field: Ident) -> usize {
+        let name = field.span.text(self.src);
+        self.structs[id.0 as usize]
+            .fields
+            .iter()
+            .position(|(declared, _)| declared.span.text(self.src) == name)
+            .expect("the checker only lets existing fields through")
+    }
+
+    /// How a type is written, for messages.
+    pub fn ty_name(&self, ty: Ty) -> String {
+        match ty {
+            Ty::Struct(id) => self.structs[id.0 as usize].name.span.text(self.src).to_string(),
+            other => other.to_string(),
+        }
+    }
+
     /// The type of an expression inside a function body.
     pub fn expr_ty(&self, expr: ExprId) -> Ty {
         self.expr_types[expr.0 as usize].expect("every expression in a function body has a type")
@@ -170,6 +197,8 @@ pub fn check<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
 
 fn check_program<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
     check_crate_attrs(ast)?;
+    let (structs, struct_by_name) = check_structs(src, ast)?;
+    let types = &struct_by_name;
 
     let mut fns = Vec::new();
     let mut by_name: HashMap<&str, FnId> = HashMap::new();
@@ -186,12 +215,13 @@ fn check_program<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
     };
     for (index, item) in ast.items.iter().enumerate() {
         match item {
-            Item::Fn(item) => declare(local_fn_signature(src, index, item)?, &mut fns)?,
+            Item::Fn(item) => declare(local_fn_signature(src, types, index, item)?, &mut fns)?,
             Item::ExternBlock(block) => {
                 for foreign in &block.fns {
-                    declare(foreign_fn_signature(src, foreign)?, &mut fns)?;
+                    declare(foreign_fn_signature(src, types, foreign)?, &mut fns)?;
                 }
             }
+            Item::Struct(_) => {}
         }
     }
 
@@ -225,12 +255,14 @@ fn check_program<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
         src,
         ast,
         fns,
+        structs,
         main,
         panic_handler,
         expr_types: vec![None; ast.exprs.len()],
         names: vec![None; ast.exprs.len()],
         bindings: HashMap::new(),
         negated_literals: HashSet::new(),
+        struct_by_name,
     };
     for id in 0..program.fns.len() {
         if let FnKind::Local { item, .. } = program.fns[id].kind {
@@ -276,7 +308,112 @@ fn check_crate_attrs(ast: &Ast) -> Checked<()> {
     Ok(())
 }
 
-fn resolve_ty(src: &str, ty: &Type) -> Checked<Ty> {
+type StructNames<'a> = HashMap<&'a str, StructId>;
+
+/// Checks the struct definitions: names are unique, fields are unique and of known types, and no
+/// struct contains itself, which would make it infinitely large.
+fn check_structs<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, StructNames<'a>)> {
+    let items: Vec<&StructItem> = ast
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Struct(item) => Some(item),
+            _ => None,
+        })
+        .collect();
+    let mut names = StructNames::new();
+    for (index, item) in items.iter().enumerate() {
+        let name = item.name.span.text(src);
+        if IntTy::from_name(name).is_some() || matches!(name, "bool" | "char" | "str" | "i128" | "u128") {
+            return Err(Diagnostic::unsupported(
+                item.name.span,
+                "a struct named like a built-in type",
+            ));
+        }
+        if names.insert(name, StructId(index as u32)).is_some() {
+            return Err(Diagnostic::invalid(
+                item.name.span,
+                format!("the name `{name}` is defined multiple times"),
+            ));
+        }
+    }
+    let mut structs = Vec::new();
+    for item in &items {
+        let mut seen = HashSet::new();
+        let mut fields = Vec::new();
+        for field in &item.fields {
+            let field_name = field.name.span.text(src);
+            if !seen.insert(field_name) {
+                return Err(Diagnostic::invalid(
+                    field.name.span,
+                    format!("field `{field_name}` is already declared"),
+                ));
+            }
+            let ty = resolve_ty(src, &names, &field.ty)?;
+            // rustc 1.100 calls a field of type `!` experimental in one program and accepts it in
+            // another (it accepted one that also declared a C function returning `!`). Without
+            // knowing the rule, the only safe answer is to not take it.
+            if ty == Ty::Never {
+                return Err(Diagnostic::unsupported(field.ty.span, "fields of type `!`"));
+            }
+            fields.push((field.name, ty));
+        }
+        structs.push(StructDef {
+            name: item.name,
+            fields,
+        });
+    }
+    // How deep each struct nests, found in one pass that visits each struct once. Reaching a
+    // struct that is still being visited means it contains itself, which makes it infinitely
+    // large. rustc gives up on nesting past its query depth limit (129 levels were refused in a
+    // probe), so Grapsus refuses well before that.
+    #[derive(Clone, Copy)]
+    enum Visit {
+        Unvisited,
+        InProgress,
+        Depth(u32),
+    }
+    fn depth(structs: &[StructDef], id: StructId, visits: &mut [Visit]) -> Result<u32, StructId> {
+        match visits[id.0 as usize] {
+            Visit::Depth(depth) => return Ok(depth),
+            Visit::InProgress => return Err(id),
+            Visit::Unvisited => {}
+        }
+        visits[id.0 as usize] = Visit::InProgress;
+        let mut deepest = 0;
+        for (_, ty) in &structs[id.0 as usize].fields {
+            if let Ty::Struct(inner) = ty {
+                deepest = deepest.max(depth(structs, *inner, visits)?);
+            }
+        }
+        visits[id.0 as usize] = Visit::Depth(deepest + 1);
+        Ok(deepest + 1)
+    }
+    const MAX_NESTING: u32 = 64;
+    let mut visits = vec![Visit::Unvisited; structs.len()];
+    for index in 0..structs.len() {
+        match depth(&structs, StructId(index as u32), &mut visits) {
+            Err(cyclic) => {
+                let def = &structs[cyclic.0 as usize];
+                let name = def.name.span.text(src);
+                return Err(Diagnostic::invalid(
+                    def.name.span,
+                    format!("recursive type `{name}` has infinite size"),
+                ));
+            }
+            Ok(depth) if depth > MAX_NESTING => {
+                return Err(Diagnostic::unsupported(
+                    structs[index].name.span,
+                    format!("structs nested more than {MAX_NESTING} deep"),
+                ));
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok((structs, names))
+}
+
+fn resolve_ty(src: &str, structs: &StructNames<'_>, ty: &Type) -> Checked<Ty> {
     match &ty.kind {
         TypeKind::Unit => Ok(Ty::Unit),
         TypeKind::Never => Ok(Ty::Never),
@@ -286,6 +423,9 @@ fn resolve_ty(src: &str, ty: &Type) -> Checked<Ty> {
                 return Err(Diagnostic::unsupported(ty.span, "types named by a path"));
             };
             let name = name.span.text(src);
+            if let Some(&id) = structs.get(name) {
+                return Ok(Ty::Struct(id));
+            }
             if let Some(int) = IntTy::from_name(name) {
                 return Ok(Ty::Int(int));
             }
@@ -310,7 +450,16 @@ fn resolve_ty(src: &str, ty: &Type) -> Checked<Ty> {
     }
 }
 
-fn signature_types(src: &str, params: &[Param], ret: &Option<Type>, foreign: bool) -> Checked<(Vec<Ty>, Ty)> {
+/// The types of a function's parameters and result. A C function cannot take or return a struct
+/// yet: how a struct is passed in C is a calling convention of its own.
+fn signature_types(
+    src: &str,
+    structs: &StructNames<'_>,
+    params: &[Param],
+    ret: &Option<Type>,
+    c_abi: bool,
+    foreign: bool,
+) -> Checked<(Vec<Ty>, Ty)> {
     let mut seen = HashSet::new();
     let mut types = Vec::new();
     for param in params {
@@ -327,20 +476,34 @@ fn signature_types(src: &str, params: &[Param], ret: &Option<Type>, foreign: boo
                 ),
             ));
         }
-        let ty = resolve_ty(src, &param.ty)?;
+        let ty = resolve_ty(src, structs, &param.ty)?;
+        if c_abi && matches!(ty, Ty::Struct(_)) {
+            return Err(Diagnostic::unsupported(
+                param.ty.span,
+                "passing a struct to or from a C function",
+            ));
+        }
         if ty == Ty::Never {
             return Err(Diagnostic::unsupported(param.ty.span, "parameters of type `!`"));
         }
         types.push(ty);
     }
+    let ret_ty = ret;
     let ret = match ret {
-        Some(ty) => resolve_ty(src, ty)?,
+        Some(ty) => resolve_ty(src, structs, ty)?,
         None => Ty::Unit,
     };
+    if c_abi && matches!(ret, Ty::Struct(_)) {
+        let span = ret_ty.as_ref().map_or(Span::new(0, 0), |ty| ty.span);
+        return Err(Diagnostic::unsupported(
+            span,
+            "passing a struct to or from a C function",
+        ));
+    }
     Ok((types, ret))
 }
 
-fn local_fn_signature(src: &str, index: usize, item: &FnItem) -> Checked<FnDef> {
+fn local_fn_signature(src: &str, structs: &StructNames<'_>, index: usize, item: &FnItem) -> Checked<FnDef> {
     let (mut no_mangle, mut handler) = (false, false);
     for attr in &item.attrs {
         match attr.tokens.as_str() {
@@ -421,7 +584,7 @@ fn local_fn_signature(src: &str, index: usize, item: &FnItem) -> Checked<FnDef> 
         });
     }
 
-    let (params, ret) = signature_types(src, &item.params, &item.ret, false)?;
+    let (params, ret) = signature_types(src, structs, &item.params, &item.ret, item.is_extern_c, false)?;
     let role = if no_mangle {
         let is_main = item.name.span.text(src) == "main"
             && item.is_extern_c
@@ -445,8 +608,8 @@ fn local_fn_signature(src: &str, index: usize, item: &FnItem) -> Checked<FnDef> 
     })
 }
 
-fn foreign_fn_signature(src: &str, foreign: &ForeignFn) -> Checked<FnDef> {
-    let (params, ret) = signature_types(src, &foreign.params, &foreign.ret, true)?;
+fn foreign_fn_signature(src: &str, structs: &StructNames<'_>, foreign: &ForeignFn) -> Checked<FnDef> {
+    let (params, ret) = signature_types(src, structs, &foreign.params, &foreign.ret, true, true)?;
     Ok(FnDef {
         name: foreign.name,
         params,
@@ -637,7 +800,11 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                     if !allowed {
                         return Err(Diagnostic::invalid(
                             span,
-                            format!("cannot cast `{from}` as `{to}`"),
+                            format!(
+                                "cannot cast `{}` as `{}`",
+                                self.program.ty_name(from),
+                                self.program.ty_name(to)
+                            ),
                         ));
                     }
                 }
@@ -693,7 +860,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
 
     fn describe(&self, ty: Infer) -> String {
         match self.resolve(ty) {
-            Infer::Known(ty) => ty.to_string(),
+            Infer::Known(ty) => self.program.ty_name(ty),
             Infer::IntVar(_) => "{integer}".to_string(),
         }
     }
@@ -809,7 +976,8 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 let init_ty = self.expr(*init)?;
                 let ty = match ty {
                     Some(annotation) => {
-                        let annotated = Infer::Known(resolve_ty(self.src(), annotation)?);
+                        let annotated =
+                            Infer::Known(resolve_ty(self.src(), &self.program.struct_by_name, annotation)?);
                         self.coerce(init_ty, annotated, self.ast().expr(*init).span)?;
                         annotated
                     }
@@ -930,6 +1098,11 @@ impl<'p, 'a> FnChecker<'p, 'a> {
             ExprKind::Bool(_) => Ok(BOOL),
             ExprKind::Unit => Ok(UNIT),
             ExprKind::Paren(inner) => self.expr_hinted(*inner, hint),
+            ExprKind::Field(base, field) => {
+                let base_ty = self.expr(*base)?;
+                Ok(Infer::Known(self.field_ty(base_ty, *field)?))
+            }
+            ExprKind::StructLit(name, fields) => self.struct_literal(*name, fields, span),
             ExprKind::Name(name) => match self.lookup(*name)? {
                 Res::Local(local) => {
                     self.program.names[id.0 as usize] = Some(Res::Local(local));
@@ -1000,7 +1173,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 Ok(UNIT)
             }
             ExprKind::Cast(inner, ty) => {
-                let to = resolve_ty(self.src(), ty)?;
+                let to = resolve_ty(self.src(), &self.program.struct_by_name, ty)?;
                 let target = match to {
                     Ty::Int(int) => Some(int),
                     _ => None,
@@ -1146,19 +1319,110 @@ impl<'p, 'a> FnChecker<'p, 'a> {
         }
     }
 
-    /// Checks the left side of an assignment, which has to be a variable.
+    /// The type of `field` on a value of type `base`.
+    fn field_ty(&self, base: Infer, field: Ident) -> Checked<Ty> {
+        let name = field.span.text(self.src());
+        let no_field = || {
+            Diagnostic::invalid(
+                field.span,
+                format!("no field `{name}` on type `{}`", self.describe(base)),
+            )
+        };
+        match self.resolve(base) {
+            Infer::Known(Ty::Struct(id)) => self.program.structs[id.0 as usize]
+                .fields
+                .iter()
+                .find(|(declared, _)| declared.span.text(self.src()) == name)
+                .map(|(_, ty)| *ty)
+                .ok_or_else(no_field),
+            Infer::Known(Ty::Int(_) | Ty::Bool) | Infer::IntVar(_) => Err(Diagnostic::invalid(
+                field.span,
+                format!(
+                    "`{}` is a primitive type and therefore doesn't have fields",
+                    self.describe(base)
+                ),
+            )),
+            Infer::Known(Ty::Unit | Ty::Never) => Err(no_field()),
+        }
+    }
+
+    fn struct_literal(&mut self, name: Ident, fields: &'a [FieldInit], span: Span) -> Checked<Infer> {
+        let text = name.span.text(self.src());
+        let Some(&id) = self.program.struct_by_name.get(text) else {
+            return Err(Diagnostic::invalid(
+                name.span,
+                format!("cannot find struct, variant or union type `{text}` in this scope"),
+            ));
+        };
+        let mut given = HashSet::new();
+        // Each value is checked in the order written, which is the order it runs in.
+        for field in fields {
+            let field_name = field.name.span.text(self.src());
+            let declared = self.program.structs[id.0 as usize]
+                .fields
+                .iter()
+                .find(|(declared, _)| declared.span.text(self.src()) == field_name)
+                .map(|(_, ty)| *ty);
+            let Some(ty) = declared else {
+                return Err(Diagnostic::invalid(
+                    field.name.span,
+                    format!("struct `{text}` has no field named `{field_name}`"),
+                ));
+            };
+            if !given.insert(field_name) {
+                return Err(Diagnostic::invalid(
+                    field.name.span,
+                    format!("field `{field_name}` specified more than once"),
+                ));
+            }
+            let value = self.expr(field.value)?;
+            self.coerce(value, Infer::Known(ty), self.ast().expr(field.value).span)?;
+        }
+        let missing = self.program.structs[id.0 as usize]
+            .fields
+            .iter()
+            .find(|(declared, _)| !given.contains(declared.span.text(self.src())));
+        if let Some((declared, _)) = missing {
+            return Err(Diagnostic::invalid(
+                span,
+                format!(
+                    "missing field `{}` in initializer of `{text}`",
+                    declared.span.text(self.src())
+                ),
+            ));
+        }
+        Ok(Infer::Known(Ty::Struct(id)))
+    }
+
+    /// Checks the left side of an assignment: a variable, or a field of one, however deep.
     fn place(&mut self, id: ExprId) -> Checked<Infer> {
         let target = self.strip_parens(id);
         let expr = self.ast().expr(target);
         let invalid = || Diagnostic::invalid(expr.span, "invalid left-hand side of assignment");
-        let ExprKind::Name(name) = expr.kind else {
-            return Err(invalid());
+        let ty = match expr.kind {
+            ExprKind::Name(name) => {
+                let Res::Local(local) = self.lookup(name)? else {
+                    return Err(invalid());
+                };
+                self.program.names[target.0 as usize] = Some(Res::Local(local));
+                self.locals[local.0 as usize].2
+            }
+            ExprKind::Field(base, field) => {
+                let root = self.strip_parens(base);
+                if !matches!(
+                    self.ast().expr(root).kind,
+                    ExprKind::Name(_) | ExprKind::Field(..)
+                ) {
+                    return Err(Diagnostic::unsupported(
+                        expr.span,
+                        "assigning to a field of a temporary value",
+                    ));
+                }
+                let base_ty = self.place(base)?;
+                Infer::Known(self.field_ty(base_ty, field)?)
+            }
+            _ => return Err(invalid()),
         };
-        let Res::Local(local) = self.lookup(name)? else {
-            return Err(invalid());
-        };
-        self.program.names[target.0 as usize] = Some(Res::Local(local));
-        let ty = self.locals[local.0 as usize].2;
         let mut wrapper = id;
         loop {
             self.types.insert(wrapper, ty);
@@ -1198,6 +1462,10 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 return Err(Diagnostic::unsupported(span, "comparing values of type `()`"));
             }
             return Err(self.mismatch(lhs, rhs, rhs_span));
+        }
+        let is_struct = |checker: &Self, ty| matches!(checker.resolve(ty), Infer::Known(Ty::Struct(_)));
+        if is_struct(self, lhs) || is_struct(self, rhs) {
+            return Err(cannot(self));
         }
         let ty = self.unify(lhs, rhs, rhs_span)?;
         let is_bool = self.resolve(ty) == BOOL;

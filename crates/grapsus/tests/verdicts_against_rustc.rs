@@ -868,6 +868,228 @@ fn cases() -> Vec<(Verdict, String)> {
         ],
     );
     add(Unsupported, &[body("let caf\u{e9} = 1; caf\u{e9}")]);
+
+    // A variable declared inside a loop is new on every turn, so moving it each time is fine.
+    add(
+        Accept,
+        &[
+            "struct P { x: i32 } MAIN { let mut n = 0; loop { let p = P { x: n }; let q = p; n += q.x + 1; if n > 5 { break; } } n }",
+            "struct P { x: i32 } fn eat(p: P) -> i32 { p.x } MAIN { let mut i = 0; while i < 3 { let p = P { x: i }; i += eat(p) + 1; } i }",
+            "struct P { x: i32 } MAIN { let mut p = P { x: 1 }; let mut i = 0; while i < 3 { let q = p; p = P { x: q.x + 1 }; i += 1; } p.x }",
+        ]
+        .map(items),
+    );
+    add(
+        Invalid,
+        &["struct P { x: i32 } MAIN { let mut p = P { x: 1 }; let mut i = 0; while i < 3 { let q = p; if i == 1 { p = P { x: 0 }; } i += 1; } 0 }"]
+            .map(items),
+    );
+    // rustc 1.100 accepts this program, though in another it calls a field of type `!`
+    // experimental. See check.rs.
+    add(Unsupported, &["struct P { x: ! } MAIN { 0 }"].map(items));
+    // A struct literal may be the value of a `break` or `return` inside a condition.
+    add(Accept, &[
+        "struct P { x: i32, y: i32 } MAIN { loop { if break P { x: 5, y: 2 } {} }; 0 }",
+        "struct P { x: i32, y: i32 } MAIN { let p = loop { if break P { x: 5, y: 2 } {} }; p.x }",
+        "struct P { x: i32, y: i32 } MAIN { if return P { x: 1, y: 2 }.x {} 0 }",
+        "struct P { x: i32, y: i32 } fn f() -> P { while return P { x: 1, y: 2 } {} P { x: 0, y: 0 } } MAIN { f().x }",
+        "struct P { x: i32 } MAIN { if return 1 {} 0 }",
+    ].map(items));
+    add(
+        Invalid,
+        &[
+            "struct P { x: i32, y: i32 } MAIN { let x = 1; if return x {} 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let x = 1; if return x { } else { } }",
+            "struct P { x: i32, y: i32 } MAIN { loop { while break {} } 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let p = loop { while break P { x: 1, y: 1 } {} }; p.y }",
+        ]
+        .map(items),
+    );
+    add(
+        Unsupported,
+        &[
+            "struct P { x: i32 } fn f(r: r#P) -> i32 { r.x } MAIN { f(P { x: 1 }) }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; { p }.x }",
+            "struct P { x: i32 } MAIN { let p = self::P { x: 1 }; 0 }",
+        ]
+        .map(items),
+    );
+    // Nesting deeper than Grapsus takes, and a long chain that it does take.
+    add(
+        Unsupported,
+        &[items(&format!(
+            "struct N0 {{ x: i32 }} {} MAIN {{ 0 }}",
+            (1..65)
+                .map(|i| format!("struct N{i} {{ a: N{} }}", i - 1))
+                .collect::<String>()
+        ))],
+    );
+    add(
+        Accept,
+        &[items(&format!(
+            "struct N0 {{ x: i32 }} {} fn f(n: N63) -> i32 {{ n{}.x }} MAIN {{ 0 }}",
+            (1..64)
+                .map(|i| format!("struct N{i} {{ a: N{} }}", i - 1))
+                .collect::<String>(),
+            ".a".repeat(63)
+        ))],
+    );
+    // Nesting doubles the size at every level: 2^40 scalars. Refused, not built.
+    add(
+        Unsupported,
+        &[items(&format!(
+            "struct A0 {{ x: i32 }} {} fn f(p: A40) {{}}",
+            (1..=40)
+                .map(|i| format!("struct A{i} {{ a: A{}, b: A{} }}", i - 1, i - 1))
+                .collect::<String>()
+        ))],
+    );
+
+    // Structs, and the rule that a moved value is not used again (rung 2a). Verdicts probed
+    // against rustc first. rustc reports some of these as errors where Grapsus says it does not
+    // support them yet, such as a method call on a struct; those are left out, since neither
+    // verdict below fits them, and they are the safe way round.
+    add(
+        Accept,
+        &[
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p.x + p.y }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { y: 2, x: 1 }; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let x = 1; let p = P { x, y: 2 }; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; p.x = 5; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let q = p; q.x }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; let q = p; p = P { x: 3, y: 4 }; p.x + q.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let _ = p; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; { p }; 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; return 0; let q = p; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; loop { let q = p; break; } 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; loop { let q = p; p = P { x: 0, y: 0 }; if q.x == 0 { break; } } 0 }",
+            "struct P { x: i32, y: i32 } fn f(p: P) -> i32 { p.x } MAIN { let p = P { x: 1, y: 2 }; f(p) }",
+            "struct P { x: i32, y: i32 } fn mk() -> P { P { x: 1, y: 2 } } MAIN { mk().x }",
+            "struct S { x: () } MAIN { let s = S { x: () }; s.x; 0 }",
+            "struct E {} MAIN { let e = E {}; 0 }",
+            "struct P { x: i32 } fn P() {} MAIN { 0 }",
+            "struct P { x: i32 } MAIN { let P = 1; P }",
+            "struct In { a: i32 } struct Out { i: In, b: i32 } MAIN { let o = Out { i: In { a: 1 }, b: 2 }; o.i.a + o.b }",
+            "struct In { a: i32 } struct Out { i: In, b: i32 } MAIN { let mut o = Out { i: In { a: 1 }, b: 2 }; o.i.a = 7; o.i.a }",
+            "struct In { a: i32 } struct Out { i: In, b: i32 } MAIN { let mut o = Out { i: In { a: 1 }, b: 2 }; o.i = In { a: 9 }; o.i.a }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let q = if true { p } else { P { x: 0, y: 0 } }; q.y }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let q = loop { break p; }; q.y }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; p.x += 1; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; if p.x == 1 { 1 } else { 0 } }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; if (P { x: 1, y: 2 }).x == 1 { 1 } else { 0 } }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let q = P { x: p.y, y: p.x }; q.x }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; p = P { x: p.y, y: p.x }; p.x }",
+            "struct P { pub x: i32 } MAIN { 0 }",
+            "pub struct P { x: i32 } MAIN { 0 }",
+            "struct P { x: i32 } fn f() -> P { return P { x: 1 }; } MAIN { f().x }",
+            "struct P { x: i32 } fn f(p: P) -> P { p } MAIN { f(f(P { x: 3 })).x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; let r = q; let s = r; s.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let c = true; if c { let q = p; } else { let r = p; } 0 }",
+            "struct P { x: i32 } fn g(a: i32, b: P) -> i32 { a + b.x } MAIN { let p = P { x: 1 }; g(p.x, p) }",
+            "struct P { x: i32 } fn g(a: P, b: i32) -> i32 { a.x + b } MAIN { let mut p = P { x: 1 }; g(p, { p = P { x: 5 }; p.x }) }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = P { x: p.x }; let r = p; q.x + r.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let p = p; p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let mut q = p; q.x = 3; q.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let x = p.x; let y = p.x; x + y }",
+            "struct P { x: u8 } MAIN { let p = P { x: 255 }; p.x as i32 }",
+            "struct P { x: i32 } MAIN { let p = P { x: return 1 }; 0 }",
+            "struct P { x: i32 } MAIN { let p: P = return 1; 0 }",
+            "struct P { x: i32 } MAIN { let p: P = loop {}; }",
+            "struct P { x: i32 } fn f() -> P { loop {} } MAIN { f().x }",
+            "struct P { x: i32 } MAIN { let mut p = P { x: 1 }; let q = p; p = P { x: 2 }; p.x + q.x }",
+            "struct p { x: i32 } MAIN { 0 }",
+            "struct P { X: i32 } MAIN { 0 }",
+            "struct P { x: i32 } MAIN { let mut p = P { x: 1 }; (p).x = 2; (p.x) = 3; p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1, }; p.x }",
+            "struct P { x: i32, } MAIN { 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; let _ = p; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; let _ = p.x; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; let _ = (p); 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let _ = (p); let q = p; q.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let _: P = p; p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; loop {} ; p.x }",
+            "struct P { x: i32 } MAIN { let mut a = P { x: 1 }; let mut b = P { x: 2 }; a = b; b = a; b.x }",
+            "struct P { x: i32 } MAIN { let mut a = P { x: 1 }; a = a; a.x }",
+        ]
+        .map(items),
+    );
+    add(
+        Invalid,
+        &[
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1 }; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2, z: 3 }; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, x: 2, y: 3 }; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p.z }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p.x = 5; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let q = p; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; let q = p; p.x = 3; q.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let _q = p; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; if false { let q = p; } p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; loop { let q = p; } }",
+            "struct P { x: i32, y: i32 } fn f(p: P) -> i32 { p.x } MAIN { let p = P { x: 1, y: 2 }; f(p) + f(p) }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p == p }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p as i32 }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: true, y: 2 }; 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let p: P = 1; 0 }",
+            "struct S { s: S } MAIN { 0 }",
+            "struct A { b: B } struct B { a: A } MAIN { 0 }",
+            "struct P { x: i32, y: i32 } struct P { z: i32 } MAIN { 0 }",
+            "struct P { x: i32, x: i32 } MAIN { 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; p.x += 1; p.x }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; let q = p; p.x += 1; 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let n = 1; n.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; if P { x: 1, y: 2 }.x == 1 { 1 } else { 0 } }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; while true { let q = p; } 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let c = true; if c { let q = p; } p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let x = { let q = p; 3 } + p.x; x }",
+            "struct P { x: i32 } fn g(a: P, b: P) -> i32 { a.x + b.x } MAIN { let p = P { x: 1 }; g(p, p) }",
+            "struct P { x: i32 } fn g(a: P, b: i32) -> i32 { a.x + b } MAIN { let p = P { x: 1 }; g(p, p.x) }",
+            "struct P { x: u8 } MAIN { let p = P { x: 256 }; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; p = P { x: 2 }; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let x: u8 = p.x; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; p }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; p.x.y }",
+            "struct P { } MAIN { let p = P { }; let q = p; let r = p; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; (p); 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = Q { x: 1 }; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; let r = { p }; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = p; if true { return 0; } p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let c = true; while c { let q = p; break; } p.x }",
+            "struct P { x: i32 } MAIN { let mut p = P { x: 1 }; let q = p; p.x = 3; 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let mut p = P { x: 1, y: 2 }; let q = p; p = P { x: p.y, y: 1 }; 0 }",
+            "struct P { x: i32 } fn f(p: P) {} MAIN { let p = P { x: 1 }; f(p); f(P { x: p.x }); 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let x = (return 0).x; 0 }",
+            "struct P { x: i32 } MAIN { ().x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = P { x: 1 }; let r = if true { p } else { q }; p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let r = if true { p } else { P { x: 2 } }; let s = if false { p } else { P { x: 2 } }; 0 }",
+            "struct P { x: i32 } struct Q { p: P, q: P } MAIN { let p = P { x: 1 }; let q = Q { p: p, q: p }; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = P { x: { let r = p; r.x } }; p.x }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let n = !p; 0 }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; if p { 1 } else { 0 } }",
+            "struct P { x: i32 } MAIN { let p = P { x: 1 }; let q = P { x: 1 }; let b = p < q; 0 }",
+        ]
+        .map(items),
+    );
+    add(
+        Unsupported,
+        &[
+            "struct E; MAIN { 0 }",
+            "struct T(i32); MAIN { 0 }",
+            "struct In { a: i32 } struct Out { i: In, b: i32 } MAIN { let o = Out { i: In { a: 1 }, b: 2 }; let i = o.i; i.a + o.b }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; if true { p } else { P { x: 0, y: 0 } }.x }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let t = P { ..p }; 0 }",
+            "struct P { x: i32, y: i32 } MAIN { let p = P { x: 1, y: 2 }; let q = P { x: p.x, ..p }; 0 }",
+            "struct P { x: i32 } unsafe extern \"C\" { fn f(p: P); } MAIN { 0 }",
+            "struct P { x: i32 } extern \"C\" fn f(p: P) {} MAIN { 0 }",
+            "struct P { x: i32 } extern \"C\" fn f() -> P { P { x: 1 } } MAIN { 0 }",
+            "struct P { r#x: i32 } MAIN { 0 }",
+            "struct P { x: i32 } MAIN { P { x: 1 }.x = 2; 0 }",
+            "struct P { x: i32 } fn f() -> P { P { x: 1 } } MAIN { f().x = 2; 0 }",
+            "struct P { x: i32 } fn f() -> P { P { x: 1 } } MAIN { let p = f; 0 }",
+        ]
+        .map(items),
+    );
     cases
 }
 

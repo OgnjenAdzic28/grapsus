@@ -231,3 +231,61 @@ weaker than I described, and one real difference from rustc.
   `grapsus check` (release build, owner's Mac, one run each) for 10,000 / 20,000 / 40,000
   variables: before 568M / 1,879M / 6,930M, after 179M / 303M / 580M.
 - With this, all five findings of the second review of #12 are fixed.
+
+## 2026-12-12: rung 2a, structs and moves
+
+Ognjen said to start rung 2 without waiting on the lexer decisions (#19 stays open). Rung 2 is
+split: 2a structs with move checking, 2b enums and `match`, 2c references and the borrow checker.
+
+- Structs with named fields: literals (fields in any order, shorthand), field access at any
+  depth, field assignment, structs through variables, calls, returns, `if`, `loop` and blocks.
+- Representation: the lowering takes every struct apart into its scalar fields, so a struct
+  variable is one local per scalar and nothing after lowering knows structs exist. Calls pass
+  the scalars in x0 to x7 and return them in x0 to x7, a convention of Grapsus's own; C
+  functions may not take or return structs. More than 8 scalars either way is refused. This will
+  need revisiting when references arrive, because a struct whose field is borrowed has to live in
+  memory in one piece.
+- The move rule (E0382) is judged on the control-flow graph like the `mut` rule: a forward
+  "may have been moved" analysis over reachable blocks. Uses, field reads and field assignments
+  of a maybe-moved variable are errors; a whole assignment gives it its value back.
+- Probed first, 130 programs, before writing the rules. Things rustc taught me: `let _ = p;`
+  does not move `p` but `p;` and `(p);` do; a move in unreachable code is not an error; a struct
+  and a function may share a name; `g(p, { p = q; 0 })` is valid, so arguments must be copied
+  before later arguments run.
+- Not understood, so refused: rustc called `struct P { x: ! }` experimental in one program and
+  accepted it in another that also declared a C function returning `!`. Grapsus refuses fields
+  of type `!` as unsupported.
+- Checks: 771 verdict programs agree with rustc (124 new struct cases). 95 written behaviour
+  programs and 600 generated ones (each with a struct of random field types, built in shuffled
+  order, passed through functions) behave the same. I planted six bugs in struct lowering and the
+  move check, one at a time; all six are caught, one only after I added verdict cases for
+  variables declared inside loops.
+- Every verdict disagreement left is the safe way round: Grapsus says "not supported yet" where
+  rustc reports an error (a method call on a struct, `p.0`, a struct named `i32`).
+
+### Second-opinion review of #28
+
+Three reviewers ran about 2,000 programs against rustc. The move checker held on all ~1,600 move
+and `mut` programs. Two findings blocked the merge; both are fixed, with most of the minor ones.
+
+- **The generated struct test tested nothing.** `twice(g, h)` returned `if g.f == h.f { g.f } else
+  { h.f }`, which is `h.f` either way, so nothing that came from `g` was ever printed; and the
+  struct code ran last, after arithmetic that panicked in two thirds of the programs. My
+  "600 generated programs" claim was true and meaningless. The struct part now runs first, uses
+  only literals and operations that cannot fail, prints every field at every step, and combines
+  the two arguments with `^`. My first rewrite repeated the mistake (`g ^ h ^ g` is `h`); caught
+  on reading it back. Check: reading call results from the registers in reverse now breaks all
+  150 generated programs.
+- **A struct literal as a `break` or `return` value inside a condition** (`if break P { .. } {}`)
+  was reported as an error; rustc accepts it. The parser now lifts the no-struct-literal rule
+  inside those values, as rustc does.
+- Also fixed: nesting is refused past 64 levels; the recursive-struct check is linear (it was
+  quadratic: 31.5G instructions at depth 4,000, now 235M); `r#Name` as a type is refused as
+  unsupported instead of reported as an error; a test now has `_: Struct` parameters (the
+  reviewer's mutant that dropped their registers survived every suite; now caught); two refusal
+  messages named the wrong feature.
+- Not fixed, documented in the README: stack use per scalar is 8 bytes, so a large struct kept
+  alive across deep recursion overflows sooner than in rustc's build.
+- Lesson, second time in this project: a test that passes on its first run has to be shown to
+  fail. I planted bugs in the compiler for #28 but never one the generated struct code alone
+  would have to catch.

@@ -54,6 +54,30 @@ pub enum Item {
     Fn(FnItem),
     /// `unsafe extern "C" { ... }`.
     ExternBlock(ExternBlock),
+    /// `struct Name { field: Type, ... }`.
+    Struct(StructItem),
+}
+
+/// A struct with named fields. Tuple structs, unit structs and generic structs are refused by
+/// the parser.
+#[derive(Debug)]
+pub struct StructItem {
+    pub name: Ident,
+    pub fields: Vec<FieldDef>,
+    pub span: Span,
+}
+
+#[derive(Debug)]
+pub struct FieldDef {
+    pub name: Ident,
+    pub ty: Type,
+}
+
+/// `name: value` in a struct literal. Shorthand `name` is stored as `name: name`.
+#[derive(Debug)]
+pub struct FieldInit {
+    pub name: Ident,
+    pub value: ExprId,
 }
 
 #[derive(Debug)]
@@ -176,6 +200,10 @@ pub enum ExprKind {
     /// `value as Type`.
     Cast(ExprId, Type),
     Call(ExprId, Vec<ExprId>),
+    /// `Name { field: value, ... }`, fields in the order written.
+    StructLit(Ident, Vec<FieldInit>),
+    /// `value.field`.
+    Field(ExprId, Ident),
     Paren(ExprId),
     Block(BlockId),
     /// `unsafe { ... }`.

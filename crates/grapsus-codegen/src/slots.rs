@@ -80,26 +80,30 @@ fn rvalue_uses(value: &Rvalue) -> impl Iterator<Item = Local> {
     operands.into_iter().flatten().filter_map(operand_local)
 }
 
-/// The locals a terminator reads, the local it assigns, and where control may go next.
-fn term_parts(term: &Term) -> (Vec<Local>, Option<Local>, Vec<usize>) {
+/// The locals a terminator reads, the locals it assigns, and where control may go next.
+fn term_parts(term: &Term) -> (Vec<Local>, Vec<Local>, Vec<usize>) {
     match term {
-        Term::Goto(next) => (Vec::new(), None, vec![next.0 as usize]),
+        Term::Goto(next) => (Vec::new(), Vec::new(), vec![next.0 as usize]),
         Term::Branch {
             cond,
             then,
             otherwise,
         } => (
             operand_local(cond).into_iter().collect(),
-            None,
+            Vec::new(),
             vec![then.0 as usize, otherwise.0 as usize],
         ),
-        Term::Return(value) => (operand_local(value).into_iter().collect(), None, Vec::new()),
+        Term::Return(values) => (
+            values.iter().filter_map(operand_local).collect(),
+            Vec::new(),
+            Vec::new(),
+        ),
         Term::Call { args, dest, next, .. } => (
             args.iter().filter_map(operand_local).collect(),
-            *dest,
+            dest.clone(),
             next.iter().map(|next| next.0 as usize).collect(),
         ),
-        Term::Unreachable => (Vec::new(), None, Vec::new()),
+        Term::Unreachable => (Vec::new(), Vec::new(), Vec::new()),
     }
 }
 
@@ -132,9 +136,7 @@ pub(crate) fn assign(body: &Body, reachable: &[bool]) -> Slots {
             }
             let mut live = live_out(&live_in, &block.term);
             let (uses, dest, _) = term_parts(&block.term);
-            if let Some(dest) = dest {
-                live.remove(dest);
-            }
+            dest.into_iter().for_each(|dest| live.remove(dest));
             uses.into_iter().for_each(|local| live.insert(local));
             for stmt in block.stmts.iter().rev() {
                 live.remove(stmt.dest);
@@ -176,9 +178,7 @@ pub(crate) fn assign(body: &Body, reachable: &[bool]) -> Slots {
         position += 1;
         uses.into_iter().for_each(|local| touch(local, position));
         position += 1;
-        if let Some(dest) = dest {
-            touch(dest, position);
-        }
+        dest.into_iter().for_each(|dest| touch(dest, position));
         live_out(&live_in, &block.term)
             .iter()
             .for_each(|local| touch(local, position));
@@ -256,7 +256,7 @@ mod tests {
         let stmts = (1..100).map(|temp| add(temp, temp - 1, 0)).collect();
         let block = Block {
             stmts,
-            term: Term::Return(Operand::Local(Local(99))),
+            term: Term::Return(vec![Operand::Local(Local(99))]),
         };
         let slots = slots(&body(100, vec![Local(0)], vec![block]));
         assert_eq!(slots.count, 2, "the parameter and one temporary at a time");
@@ -267,7 +267,7 @@ mod tests {
         // t1 = p + p; t2 = p + p; t3 = t1 + t2
         let block = Block {
             stmts: vec![add(1, 0, 0), add(2, 0, 0), add(3, 1, 2)],
-            term: Term::Return(Operand::Local(Local(3))),
+            term: Term::Return(vec![Operand::Local(Local(3))]),
         };
         let slots = slots(&body(4, vec![Local(0)], vec![block]));
         let slot = |local: usize| slots.of_local[local].unwrap();
@@ -299,7 +299,7 @@ mod tests {
             },
             Block {
                 stmts: Vec::new(),
-                term: Term::Return(Operand::Local(Local(1))),
+                term: Term::Return(vec![Operand::Local(Local(1))]),
             },
         ];
         let slots = slots(&body(3, vec![Local(0)], blocks));
@@ -331,7 +331,7 @@ mod tests {
             },
             Block {
                 stmts: Vec::new(),
-                term: Term::Return(Operand::Local(Local(1))),
+                term: Term::Return(vec![Operand::Local(Local(1))]),
             },
         ];
         let slots = slots(&body(4, vec![Local(0)], blocks));
@@ -358,7 +358,7 @@ mod tests {
             },
             Block {
                 stmts: vec![add(2, 0, 0), add(3, 1, 0)],
-                term: Term::Return(Operand::Local(Local(3))),
+                term: Term::Return(vec![Operand::Local(Local(3))]),
             },
             Block {
                 stmts: vec![add(1, 0, 0)],
@@ -378,7 +378,7 @@ mod tests {
     fn a_result_that_is_never_read_still_has_somewhere_to_go() {
         let block = Block {
             stmts: vec![add(1, 0, 0), add(2, 0, 0)],
-            term: Term::Return(Operand::Local(Local(0))),
+            term: Term::Return(vec![Operand::Local(Local(0))]),
         };
         let slots = slots(&body(3, vec![Local(0)], vec![block]));
         let slot = |local: usize| slots.of_local[local].unwrap();
