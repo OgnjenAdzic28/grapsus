@@ -1,0 +1,63 @@
+#!/bin/sh
+# Fetches the real Rust source that Grapsus's front end is checked against, into
+# the directory given. Nothing here is committed.
+#
+#   scripts/corpus <dir> [part...]
+#
+# Parts (all three by default):
+#   std     the standard library source of the pinned toolchain (rust-src)
+#   hush    Hush at the pinned commit, with every dependency vendored
+#   rustc   the tests directory of rust-lang/rust at the pinned release, which
+#           holds rustc's own test suite, including files that must fail
+#
+# Then point the tests at it:
+#   GRAPSUS_CORPUS=<dir> scripts/quiet cargo test -p grapsus-syntax --release
+set -eu
+
+RUST_VERSION=1.100.0
+HUSH_REPO=https://github.com/OgnjenAdzic28/hush
+HUSH_COMMIT=5f1d867
+
+[ $# -ge 1 ] || { echo "usage: scripts/corpus <dir> [std|hush|rustc]..." >&2; exit 2; }
+mkdir -p "$1"
+dir=$(cd "$1" && pwd)
+shift
+[ $# -gt 0 ] || set -- std hush rustc
+
+for part in "$@"; do
+  case $part in
+    std)
+      if [ ! -d "$dir/std" ]; then
+        curl -sSfL "https://static.rust-lang.org/dist/rust-src-$RUST_VERSION.tar.xz" -o "$dir/rust-src.tar.xz"
+        mkdir -p "$dir/std.tmp"
+        tar -xf "$dir/rust-src.tar.xz" -C "$dir/std.tmp" --strip-components 6 \
+          "rust-src-$RUST_VERSION/rust-src/lib/rustlib/src/rust/library"
+        rm "$dir/rust-src.tar.xz"
+        mv "$dir/std.tmp" "$dir/std"
+      fi
+      ;;
+    hush)
+      if [ ! -d "$dir/hush" ]; then
+        rm -rf "$dir/hush.tmp"
+        git clone --quiet "$HUSH_REPO" "$dir/hush.tmp"
+        git -C "$dir/hush.tmp" checkout --quiet "$HUSH_COMMIT"
+        (cd "$dir/hush.tmp" && cargo vendor --locked --quiet vendor >/dev/null)
+        mv "$dir/hush.tmp" "$dir/hush"
+      fi
+      ;;
+    rustc)
+      if [ ! -d "$dir/rustc" ]; then
+        rm -rf "$dir/rustc.tmp"
+        git clone --quiet --depth 1 --branch "$RUST_VERSION" --filter=blob:none --sparse \
+          https://github.com/rust-lang/rust "$dir/rustc.tmp" 2>/dev/null
+        git -C "$dir/rustc.tmp" sparse-checkout set --no-cone /tests >/dev/null
+        mv "$dir/rustc.tmp" "$dir/rustc"
+      fi
+      ;;
+    *)
+      echo "scripts/corpus: unknown part '$part'" >&2
+      exit 2
+      ;;
+  esac
+done
+echo "$dir"

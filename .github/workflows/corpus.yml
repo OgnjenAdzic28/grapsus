@@ -1,0 +1,27 @@
+name: Corpus
+
+# Checks Grapsus's front end against all the real source scripts/corpus fetches:
+# the standard library, Hush with its dependencies, and rustc's own tests.
+# Started by hand, before a milestone; per-push CI covers the standard library.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  corpus:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: scripts/corpus "$RUNNER_TEMP/corpus"
+      - run: cargo test --workspace --locked --release -- --nocapture
+        env:
+          GRAPSUS_CORPUS: ${{ runner.temp }}/corpus
+          GRAPSUS_LEX_CASES: 20000000

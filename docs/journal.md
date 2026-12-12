@@ -31,3 +31,22 @@ dated. Anything stated here as working was checked, and says how.
   run counts (32 cold, 1 after the last-crate edit, 5 after the `hush-core` edit). Hosted runners
   are virtual machines and report no instruction counts, so they can only give noisy times. The
   comparable numbers have to come from a real Mac.
+
+## 2026-12-12: rung 0, the lexer
+
+- `crates/grapsus-syntax` has the lexer. It is checked against `rustc`'s lexer
+  (`ra-ap-rustc_lexer` 0.189.0, a test dependency only) three ways: edge cases by hand, input
+  generated from lexically tricky fragments, and real files.
+- Verified locally, release build: identical tokens on 35,279 files (190,691,448 bytes) from
+  `scripts/corpus` (standard library 1.100.0: 3,004 files; Hush `5f1d867` with vendored
+  dependencies: 5,244; `rust-lang/rust` tests at 1.100.0: 27,035) and on 20 million generated
+  inputs. Per-push CI runs the standard library part and 300,000 generated inputs; the `Corpus`
+  workflow runs all of it.
+- What the comparison caught in my first version, all fixed: emoji identifiers followed by a
+  quote or `#`, emoji inside lifetimes, and a suffix wrongly taken after `'ab'`.
+- Known gap in the check: the published lexer is newer than `rustc` 1.100.0. One difference is
+  known and handled in the test (`k#name`, which 1.100.0 reports as an unknown prefix; checked by
+  compiling it). There may be others I have not found. The corpus cannot show them, because both
+  lexers are run on the same text; only `rustc` 1.100.0 itself can.
+- Not done by the lexer, on purpose: joining operators, checking literal contents, editions before
+  2021, and source loading (`rustc` drops a byte order mark and turns CRLF into LF first).
