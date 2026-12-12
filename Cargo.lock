@@ -6,6 +6,23 @@ version = 4
 name = "grapsus"
 version = "0.0.0"
 dependencies = [
+ "grapsus-codegen",
+ "grapsus-ir",
+ "grapsus-sema",
+ "grapsus-syntax",
+]
+
+[[package]]
+name = "grapsus-codegen"
+version = "0.0.0"
+dependencies = [
+ "grapsus-ir",
+]
+
+[[package]]
+name = "grapsus-ir"
+version = "0.0.0"
+dependencies = [
  "grapsus-sema",
  "grapsus-syntax",
 ]

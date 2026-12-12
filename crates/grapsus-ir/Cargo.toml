@@ -1,0 +1,17 @@
+[package]
+name = "grapsus-ir"
+description = "Grapsus's intermediate form: each function as a control-flow graph of simple statements."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+grapsus-sema = { path = "../grapsus-sema" }
+grapsus-syntax = { path = "../grapsus-syntax" }
+
+[lints]
+workspace = true

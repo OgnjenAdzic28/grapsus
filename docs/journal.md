@@ -104,3 +104,34 @@ verdict test is now 621 programs.
 Lesson: the verdict test only covers what I thought to write down. Every one of these was a case
 I had not thought of, in an area where I believed the rules were implemented. Before the next
 construct is called done, probe its corners against rustc first and write the checker second.
+
+## 2026-12-12: rung 1, first executables
+
+- New crates: `grapsus-ir` (control-flow graph, lowering, the `mut` rule) and `grapsus-codegen`
+  (arm64 code, Mach-O object). `grapsus build --edition 2024 file.rs -o out` links with the
+  system `cc`. Design stage A from design.md: object file plus system linker.
+- Code generation is the simplest correct thing: every value in a stack slot, operands loaded
+  into scratch registers per statement, no register allocation, no optimization. Values are kept
+  extended to 64 bits by their type, so 64-bit instructions serve every width.
+- The check: `crates/grapsus/tests/run_against_rustc.rs` builds each program with Grapsus and
+  with `rustc`, runs both, and compares standard output and exit status.
+  - 86 programs written by hand: every way an operation can panic (59 programs, one each),
+    arithmetic at the edges of every type, casts between all pairs of types, evaluation order,
+    lazy operators, control flow, calls with eight arguments.
+  - Generated programs from a fixed seed: 150 per test run, 1,000 run by hand
+    (`GRAPSUS_RUN_CASES=1000`). All behave the same. 618 of the 1,000 end in a panic and 382 run
+    to the end. The first generator panicked in 969 of 1,000, which tested little past the first
+    overflow; it now uses mostly small values and odd divisors.
+  - The first run of the generated programs passed, which made me distrust the test. I planted
+    three bugs in the code generator, one at a time (logical for arithmetic shift, wrong
+    extension for `u16`, inverted carry check for unsigned add). Each was caught by both tests.
+- The `mut` rule moved from known gap to enforced, judged on reachable blocks of the graph. The
+  verdict test (now run on the whole compiler, 643 programs) agrees with rustc on all the
+  reachability cases, including assignments after `return` and behind `if false`.
+- What rustc needed for the comparison: `-C link-arg=-lSystem` (it does not link the C library
+  for a `no_std` program) and operands hidden behind identity functions, because it refuses at
+  compile time arithmetic it can see will fail.
+- Limits that are refused, not miscompiled: more than 8 parameters, C functions with `()`
+  parameters, more than 4,095 values in one function.
+- Not done: the interpreter over the same graph, any target but arm64 macOS, writing the
+  executable without the system linker. No timing has been taken; there is nothing worth timing.

@@ -10,6 +10,9 @@
 //!   README lists as not enforced. A case moves out of here when its rule is implemented, and
 //!   the test fails until it is moved, so the list cannot go stale.
 //!
+//! Grapsus's verdict comes from the whole compiler, up to the object file, because one rule
+//! (assigning to a variable that is not `mut`) is only judged on the control-flow graph.
+//!
 //! `rustc` is the one on `PATH`, which `rust-toolchain.toml` pins.
 
 use std::path::Path;
@@ -494,10 +497,6 @@ fn cases() -> Vec<(Verdict, String)> {
     add(
         KnownGap,
         &[
-            // Assigning to a variable that is not `mut`. Needs the control-flow graph, because
-            // rustc allows it in code that can never run.
-            "let x = 1; x = 2; x",
-            "let x = 1; x += 2; x",
             // rustc's lints for arithmetic that is certain to fail.
             "let x: u8 = 255 + 1; x as i32",
             "let x = 1 / 0; x",
@@ -508,7 +507,59 @@ fn cases() -> Vec<(Verdict, String)> {
         ]
         .map(body),
     );
-    add(KnownGap, &["fn f(x: i32) { x = 1; }"].map(items));
+
+    // Assigning to a variable that is not `mut`. rustc judges this on the control-flow graph:
+    // an assignment that can never run is not an error, and one behind a condition that is
+    // always false still is.
+    add(
+        Invalid,
+        &[
+            "let x = 1; x = 2; x",
+            "let x = 1; x += 2; x",
+            "let x = 1; (x) = 2; x",
+            "let _x = 1; _x = 2; 0",
+            "let x = 1; if false { x = 2; } x",
+            "let x = 1; while false { x = 2; } x",
+            "let x = 1; false && { x = 2; true }; x",
+            "let x = 1; { x = 2; } x",
+            "let x = 1; let y = { x = 2; 3 }; x + y",
+            "let mut x = 1; x = 2; let y = x; y = 3; y",
+            "let x = 1; loop { x += 1; break; } x",
+            "let x = true; x &= false; x as i32",
+        ]
+        .map(body),
+    );
+    add(
+        Invalid,
+        &[
+            "fn f(x: i32) { x = 1; }",
+            "fn f(a: i32, mut b: i32) -> i32 { b += 1; a = b; a }",
+        ]
+        .map(items),
+    );
+    add(
+        Accept,
+        &[
+            "let x = 1; let x = 2; x",
+            "let x = 1; return x; x = 2;",
+            "let x = 1; loop {} x = 2;",
+            "let x = 1; if true { return 0; } else { return 1; } x = 2;",
+            "let x = 1; x = return 3;",
+            "let x = 1; unsafe { abort() }; x = 2; 0",
+            "let x = 1; loop { break; x = 2; } x",
+            "let x = 1; while true { continue; x = 2; } x",
+            "let x = 1; loop { return x; x += 1; }",
+        ]
+        .map(body),
+    );
+    add(
+        Accept,
+        &[
+            "fn f(mut a: i32, b: i32) -> i32 { a = b; a }",
+            "fn die() -> ! { loop {} } MAIN { let x = 1; die(); x = 2; 0 }",
+        ]
+        .map(items),
+    );
 
     // Found by probing: programs whose verdict was not obvious until rustc gave it.
     add(
@@ -722,7 +773,7 @@ fn cases() -> Vec<(Verdict, String)> {
         ]
         .map(items),
     );
-    add(KnownGap, &["MAIN { let x = 1; x += 1; x }"].map(items));
+    add(Invalid, &["MAIN { let x = 1; x += 1; x }"].map(items));
 
     // Unreachable code. rustc decides the type of a block with no final expression from whether
     // a statement in it never completes, and it starts that question afresh for every
@@ -821,9 +872,8 @@ fn cases() -> Vec<(Verdict, String)> {
 }
 
 fn grapsus_verdict(src: &str) -> (Verdict, String) {
-    let result = grapsus_syntax::parser::parse(src).and_then(|ast| grapsus_sema::check(src, &ast).map(drop));
-    match result {
-        Ok(()) => (Accept, String::new()),
+    match grapsus::compile(src) {
+        Ok(_) => (Accept, String::new()),
         Err(diagnostic) => {
             let verdict = match diagnostic.reason {
                 Reason::Invalid => Invalid,

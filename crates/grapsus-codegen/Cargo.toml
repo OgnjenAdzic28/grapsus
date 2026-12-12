@@ -1,0 +1,16 @@
+[package]
+name = "grapsus-codegen"
+description = "Grapsus's code generator for development builds: arm64 machine code in Mach-O object files."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish = false
+
+[dependencies]
+grapsus-ir = { path = "../grapsus-ir" }
+
+[lints]
+workspace = true

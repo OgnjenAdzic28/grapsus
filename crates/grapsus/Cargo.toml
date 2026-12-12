@@ -1,6 +1,6 @@
 [package]
 name = "grapsus"
-description = "A Rust compiler built for sub-second rebuilds. Early: it checks a small subset and compiles nothing yet."
+description = "A Rust compiler built for sub-second rebuilds. Early: it compiles a small subset of Rust."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,8 @@ categories = ["compilers", "development-tools"]
 publish = false
 
 [dependencies]
+grapsus-codegen = { path = "../grapsus-codegen" }
+grapsus-ir = { path = "../grapsus-ir" }
 grapsus-sema = { path = "../grapsus-sema" }
 grapsus-syntax = { path = "../grapsus-syntax" }
 

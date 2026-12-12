@@ -18,11 +18,17 @@ targets, the non-goals and the rules for speed claims.
 
 ## Layout
 
-- `crates/grapsus`: the `grapsus` command. Today: `grapsus check`.
+- `crates/grapsus`: the `grapsus` command (`build`, `check`) and the tests that hold the whole
+  compiler to `rustc`: `tests/verdicts_against_rustc.rs` (accept or reject) and
+  `tests/run_against_rustc.rs` (how the built program behaves; arm64 macOS only).
 - `crates/grapsus-syntax`: lexer, syntax tree, parser, diagnostics. The lexer is tested against
   `rustc`'s.
-- `crates/grapsus-sema`: name resolution and type checking. Its verdicts are tested against
-  `rustc`'s; every new rule or construct gets cases in `tests/verdicts_against_rustc.rs`.
+- `crates/grapsus-sema`: name resolution and type checking.
+- `crates/grapsus-ir`: the control-flow graph each function is lowered to, and the rules judged
+  on it. Its module documentation defines what every operation means.
+- `crates/grapsus-codegen`: arm64 machine code and the Mach-O object file.
+- Every new rule or construct gets cases in both tests above before it is called done. Probe
+  `rustc` for the verdict first; do not write down what you believe it is.
 - A refusal is either `Invalid` (the program breaks a rule, `rustc` rejects it too) or
   `Unsupported` (Grapsus cannot compile it yet). Never report one as the other, and never accept
   what is not understood.
