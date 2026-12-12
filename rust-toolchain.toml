@@ -1,0 +1,5 @@
+# One compiler for local checks and CI, so clippy lints cannot drift between them.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

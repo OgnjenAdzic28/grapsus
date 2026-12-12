@@ -1,0 +1,21 @@
+#!/bin/sh
+# Runs a command so the person using this Mac doesn't feel it: in the
+# background tier (macOS keeps it on the efficiency cores and throttles its
+# disk), with at most two compiler jobs, sharing one target directory across
+# every worktree so a new worktree reuses compiled dependencies instead of
+# building them all again.
+#
+#   scripts/quiet cargo test -p grapsus
+set -eu
+if [ -z "${CARGO_TARGET_DIR:-}" ]; then
+  common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  if [ -n "$common" ]; then
+    CARGO_TARGET_DIR="$(dirname "$common")/target"
+    export CARGO_TARGET_DIR
+  fi
+fi
+export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+if [ "$(uname)" = Darwin ]; then
+  exec /usr/sbin/taskpolicy -b nice -n 20 "$@"
+fi
+exec nice -n 19 "$@"

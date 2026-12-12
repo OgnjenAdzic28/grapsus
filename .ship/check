@@ -1,0 +1,4 @@
+#!/bin/sh
+# The fast check before a session ends: formatting, quietly. Clippy and the
+# test suite run in CI, not on the owner's Mac.
+exec "$(dirname "$0")/../scripts/quiet" cargo fmt --check

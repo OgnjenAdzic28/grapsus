@@ -1,0 +1,17 @@
+[package]
+name = "grapsus"
+description = "A Rust compiler built for sub-second rebuilds. Early: it does not compile anything yet."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["compiler", "rust", "incremental", "build"]
+categories = ["compilers", "development-tools"]
+# Nothing is published until the compiler does something useful.
+publish = false
+
+[lints]
+workspace = true

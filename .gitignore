@@ -1,0 +1,6 @@
+/target
+.DS_Store
+
+# Benchmark corpora and raw results are fetched or generated, never committed.
+/bench/corpus/
+/bench/results/

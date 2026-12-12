@@ -1,0 +1,23 @@
+name: Bug
+description: Grapsus did something wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you ran, what you got and what you expected.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Smallest code that shows it
+      render: rust
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `grapsus --version`, and your OS and CPU.
+    validations:
+      required: true
