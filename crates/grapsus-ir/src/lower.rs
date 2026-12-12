@@ -328,8 +328,17 @@ impl<'p, 'a> Lowerer<'p, 'a> {
     fn check_moves(&self, locals: &[grapsus_sema::Local], reachable: &[bool]) -> Result<(), Diagnostic> {
         // Only a struct can be moved; everything else is copied. A function without struct
         // variables has nothing to check.
-        let count = locals.len();
-        if !locals.iter().any(|local| matches!(local.ty, Ty::Struct(_))) {
+        // The analysis tracks only struct variables, numbered densely, so its cost depends on
+        // how many there are and not on how many integers the function has.
+        let mut tracked = vec![None; locals.len()];
+        let mut count = 0;
+        for (variable, local) in locals.iter().enumerate() {
+            if matches!(local.ty, Ty::Struct(_)) {
+                tracked[variable] = Some(count);
+                count += 1;
+            }
+        }
+        if count == 0 {
             return Ok(());
         }
         // Which variables may have been moved when each block starts, worked out forwards
@@ -337,29 +346,42 @@ impl<'p, 'a> Lowerer<'p, 'a> {
         let transfer = |moved: &mut Vec<bool>, events: &[Event]| {
             for event in events {
                 match *event {
-                    Event::Move(variable, _) => moved[variable.0 as usize] = true,
-                    Event::Init(variable) => moved[variable.0 as usize] = false,
+                    Event::Move(variable, _) => {
+                        if let Some(index) = tracked[variable.0 as usize] {
+                            moved[index] = true;
+                        }
+                    }
+                    Event::Init(variable) => {
+                        if let Some(index) = tracked[variable.0 as usize] {
+                            moved[index] = false;
+                        }
+                    }
                     Event::Read(..) | Event::AssignPart(..) => {}
                 }
             }
         };
+        // A worklist: a block is looked at again only when what reaches it has changed, so the
+        // work is not multiplied by the number of blocks (passes over the blocks in numeric order
+        // were quadratic in the number of `if`s, whose join blocks come before their `else`).
         let mut moved_in = vec![vec![false; count]; self.blocks.len()];
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for (index, block) in self.blocks.iter().enumerate() {
-                if !reachable[index] {
-                    continue;
-                }
-                let mut moved = moved_in[index].clone();
-                transfer(&mut moved, &block.events);
-                for next in successors(block.term.as_ref()) {
-                    for (state, now) in moved_in[next.0 as usize].iter_mut().zip(&moved) {
-                        if *now && !*state {
-                            *state = true;
-                            changed = true;
-                        }
+        let mut pending: Vec<usize> = (0..self.blocks.len()).filter(|index| reachable[*index]).collect();
+        let mut queued = reachable.to_vec();
+        while let Some(index) = pending.pop() {
+            queued[index] = false;
+            let mut moved = moved_in[index].clone();
+            transfer(&mut moved, &self.blocks[index].events);
+            for next in successors(self.blocks[index].term.as_ref()) {
+                let next = next.0 as usize;
+                let mut grew = false;
+                for (state, now) in moved_in[next].iter_mut().zip(&moved) {
+                    if *now && !*state {
+                        *state = true;
+                        grew = true;
                     }
+                }
+                if grew && !queued[next] {
+                    queued[next] = true;
+                    pending.push(next);
                 }
             }
         }
@@ -373,11 +395,13 @@ impl<'p, 'a> Lowerer<'p, 'a> {
             for event in &block.events {
                 let violation = match *event {
                     Event::Move(variable, span) | Event::Read(variable, span)
-                        if moved[variable.0 as usize] =>
+                        if tracked[variable.0 as usize].is_some_and(|index| moved[index]) =>
                     {
                         Some((span, "use of moved value", variable))
                     }
-                    Event::AssignPart(variable, span) if moved[variable.0 as usize] => {
+                    Event::AssignPart(variable, span)
+                        if tracked[variable.0 as usize].is_some_and(|index| moved[index]) =>
+                    {
                         Some((span, "assign to part of moved value", variable))
                     }
                     _ => None,
