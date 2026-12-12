@@ -135,3 +135,15 @@ construct is called done, probe its corners against rustc first and write the ch
   parameters, more than 4,095 values in one function.
 - Not done: the interpreter over the same graph, any target but arm64 macOS, writing the
   executable without the system linker. No timing has been taken; there is nothing worth timing.
+
+## 2026-12-12: what review found in the back end
+
+- A `bool` returned by a C function was stored with whatever was in the upper bits of the
+  register, and Grapsus tests and compares a `bool` as a whole register. The C calling convention
+  only promises the low byte. It is now cut to that byte, like the integer types already were.
+  No C library function returns a `bool` with stray upper bits, so this is tested by looking for
+  the instruction, not by running a program. That is weaker than the other tests.
+- `grapsus build` wrote its object file to a predictable name next to the output and would
+  overwrite a file or follow a link there. It now creates a uniquely named file and fails if
+  anything is already there.
+- Options may come in any order again (`grapsus check file.rs --edition 2024`).

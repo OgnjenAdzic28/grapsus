@@ -258,8 +258,15 @@ impl FunctionCode<'_> {
     /// Puts a register back into canonical form for `ty` after an operation that may have left
     /// bits outside the type's width.
     fn canonicalize(&mut self, register: u32, ty: Ty) {
-        let Ty::Int(int) = ty else { return };
         let r = register;
+        let int = match ty {
+            Ty::Int(int) => int,
+            // A C `bool` is 0 or 1 in its low byte and the rest of the register is not promised.
+            // Grapsus's own operations never leave anything else there, so this only matters
+            // for what a foreign function returns.
+            Ty::Bool => IntTy::U8,
+            Ty::Unit | Ty::Never => return,
+        };
         match int {
             IntTy::I8 => self.emit(0x9340_1C00 | (r << 5) | r),  // sxtb
             IntTy::I16 => self.emit(0x9340_3C00 | (r << 5) | r), // sxth
@@ -505,4 +512,98 @@ fn patch_branch26(bytes: &mut [u8], at: u32, target: u32) {
     let mut instruction = u32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
     instruction |= (words as u32) & 0x03FF_FFFF;
     bytes[at..at + 4].copy_from_slice(&instruction.to_le_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use grapsus_ir::Block;
+
+    fn instructions(code: &Code) -> Vec<u32> {
+        code.bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|word| u32::from_le_bytes(*word))
+            .collect()
+    }
+
+    fn function(role: Role, locals: Vec<Ty>, term: Term) -> Function {
+        let blocks = vec![
+            Block {
+                stmts: Vec::new(),
+                term,
+            },
+            Block {
+                stmts: Vec::new(),
+                term: Term::Return(Operand::Unit),
+            },
+        ];
+        Function::Local(Body {
+            name: "f".to_string(),
+            role,
+            params: Vec::new(),
+            locals,
+            blocks,
+        })
+    }
+
+    /// The upper bits of a `bool` returned by a C function are not defined. Grapsus tests,
+    /// compares and casts a `bool` as a whole register, so they have to be cleared first. No
+    /// C library function returns a `bool` with stray bits to test this by running it, so the
+    /// test looks for the instruction.
+    #[test]
+    fn a_bool_returned_by_a_foreign_function_is_cut_to_its_low_byte() {
+        let call = |callee| Term::Call {
+            callee,
+            args: Vec::new(),
+            dest: Some(Local(0)),
+            next: Some(BlockId(1)),
+        };
+        let program = Program {
+            fns: vec![
+                Function::Foreign {
+                    name: "c_bool".to_string(),
+                },
+                function(Role::Main, vec![Ty::Bool], call(0)),
+                function(Role::PanicHandler, Vec::new(), Term::Unreachable),
+            ],
+            panic_handler: 2,
+        };
+        let code = generate(&program).unwrap();
+        let instructions = instructions(&code);
+        let bl = code.foreign_calls[0].0 as usize / 4;
+        assert_eq!(instructions[bl + 1], 0xAA00_03E9, "mov x9, x0");
+        assert_eq!(instructions[bl + 2], 0x5300_1D29, "uxtb w9, w9");
+        assert_eq!(instructions[bl + 3], 0xF900_03E9, "str x9, [sp]");
+    }
+
+    #[test]
+    fn an_integer_returned_by_any_function_is_extended_by_its_type() {
+        for (ty, extend) in [
+            (IntTy::I8, 0x9340_1D29),
+            (IntTy::U16, 0x5300_3D29),
+            (IntTy::I32, 0x9340_7D29),
+        ] {
+            let call = Term::Call {
+                callee: 0,
+                args: Vec::new(),
+                dest: Some(Local(0)),
+                next: Some(BlockId(1)),
+            };
+            let program = Program {
+                fns: vec![
+                    Function::Foreign {
+                        name: "c_int".to_string(),
+                    },
+                    function(Role::Main, vec![Ty::Int(ty)], call),
+                    function(Role::PanicHandler, Vec::new(), Term::Unreachable),
+                ],
+                panic_handler: 2,
+            };
+            let code = generate(&program).unwrap();
+            let bl = code.foreign_calls[0].0 as usize / 4;
+            assert_eq!(instructions(&code)[bl + 2], extend, "{ty:?}");
+        }
+    }
 }

@@ -22,15 +22,46 @@ support yet, 2 the command could not run (bad arguments, unreadable file, linker
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    match args.as_slice() {
-        ["--version" | "-V"] => {
-            println!("grapsus {}", env!("CARGO_PKG_VERSION"));
-            ExitCode::SUCCESS
+    if let ["--version" | "-V"] = args.as_slice() {
+        println!("grapsus {}", env!("CARGO_PKG_VERSION"));
+        return ExitCode::SUCCESS;
+    }
+    let Some((&command @ ("build" | "check"), rest)) = args.split_first() else {
+        return usage_error("expected `build`, `check` or `--version`");
+    };
+
+    // The options may come in any order around the one file.
+    let (mut edition, mut output, mut path) = (None, None, None);
+    let mut rest = rest.iter();
+    while let Some(&arg) = rest.next() {
+        let slot = match arg {
+            "--edition" => &mut edition,
+            "-o" => &mut output,
+            _ if arg.starts_with('-') => return usage_error(&format!("unknown option `{arg}`")),
+            _ => {
+                if path.replace(arg).is_some() {
+                    return usage_error("expected one source file");
+                }
+                continue;
+            }
+        };
+        let Some(&value) = rest.next() else {
+            return usage_error(&format!("`{arg}` needs a value"));
+        };
+        if slot.replace(value).is_some() {
+            return usage_error(&format!("`{arg}` was given twice"));
         }
-        ["check", "--edition", edition, path] => run(edition, path, None),
-        ["build", "--edition", edition, path, "-o", output] => run(edition, path, Some(output)),
-        ["check" | "build", ..] => usage_error("expected the arguments in the order shown"),
-        _ => usage_error("unrecognized arguments"),
+    }
+    let Some(path) = path else {
+        return usage_error("expected a source file");
+    };
+    let Some(edition) = edition else {
+        return usage_error("pass `--edition 2024`: Grapsus does not assume an edition");
+    };
+    match (command, output) {
+        ("build", None) => usage_error("`build` needs `-o <output>`"),
+        ("check", Some(_)) => usage_error("`check` produces no output file"),
+        (_, output) => run(edition, path, output),
     }
 }
 
@@ -78,9 +109,25 @@ fn link(object: &[u8], output: &Path) -> Result<(), String> {
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return Err("linking is only supported on arm64 macOS, the one target so far".to_string());
     }
-    let object_path = output.with_extension("grapsus.o");
-    std::fs::write(&object_path, object)
-        .map_err(|error| format!("cannot write {}: {error}", object_path.display()))?;
+    // The object file goes next to the output under a name of its own, and is created only
+    // if nothing is there: an existing file is never overwritten and a link is never followed.
+    let unique = format!(
+        "grapsus-{}-{}.o",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    );
+    let object_path = output.with_extension(unique);
+    let write = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&object_path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, object));
+    if let Err(error) = write {
+        let _ = std::fs::remove_file(&object_path);
+        return Err(format!("cannot write {}: {error}", object_path.display()));
+    }
     let result = Command::new("cc")
         .arg(&object_path)
         .arg("-o")
