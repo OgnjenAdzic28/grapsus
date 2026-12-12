@@ -1,0 +1,29 @@
+#!/bin/sh
+# RUSTC_WRAPPER used by scripts/baseline-hush. Runs one rustc invocation and
+# appends its cost to $GRAPSUS_COUNT_LOG as a tab-separated line:
+#   crate name, wall seconds, instructions retired, peak memory in bytes
+# Instructions are only reported on macOS (`/usr/bin/time -l`); elsewhere the
+# column is 0. Cargo's own probes of the compiler (no crate name, or `___`) are not logged. The count covers rustc itself, not the linker it starts.
+set -u
+rustc=$1
+shift
+crate=-
+prev=
+for arg in "$@"; do
+  [ "$prev" = --crate-name ] && crate=$arg
+  prev=$arg
+done
+if [ "$(uname)" != Darwin ] || [ "$crate" = - ] || [ "$crate" = ___ ]; then
+  exec "$rustc" "$@"
+fi
+stats=$(mktemp)
+/usr/bin/time -l -o "$stats" "$rustc" "$@"
+status=$?
+awk -v crate="$crate" '
+  /real/ { real = $1 }
+  /instructions retired/ { ins = $1 }
+  /maximum resident set size/ { rss = $1 }
+  END { printf "%s\t%s\t%s\t%s\n", crate, real, ins + 0, rss + 0 }
+' "$stats" >> "$GRAPSUS_COUNT_LOG"
+rm -f "$stats"
+exit $status

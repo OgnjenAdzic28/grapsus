@@ -2,9 +2,13 @@
 
 A Rust compiler built for sub-second rebuilds.
 
-**Status: nothing works yet.** This repository is the starting point. Grapsus cannot compile Rust
-code today, and I have no benchmark numbers to show. I will not claim any until they can be
-reproduced by someone else.
+**Status: nothing compiles yet.** Grapsus cannot compile Rust code today, and I have no speed
+numbers to show. I will not claim any until they can be reproduced by someone else.
+
+What exists so far is the measurement of what there is to beat: how long the regular Rust compiler
+takes on the first target project, and what compiling that project requires. See
+[docs/baseline-hush.md](docs/baseline-hush.md). [docs/journal.md](docs/journal.md) records what was
+decided, measured and tried.
 
 ## Why
 
