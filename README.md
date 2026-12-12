@@ -2,7 +2,7 @@
 
 A Rust compiler built for sub-second rebuilds.
 
-**Status: nothing compiles yet.** Grapsus cannot compile Rust code today, and I have no speed
+**Status: nothing compiles yet.** Grapsus cannot produce an executable today, and I have no speed
 numbers to show. I will not claim any until they can be reproduced by someone else.
 
 The work is a ladder of ten rungs, from lexing to building large projects
@@ -11,9 +11,28 @@ The work is a ladder of ten rungs, from lexing to building large projects
 | Rung | State |
 |---|---|
 | 0. Lexing | Done. Grapsus splits source into the same tokens as `rustc`'s lexer on every file tried: the standard library, the first target project with all its dependencies, and `rustc`'s own tests (35,279 files), plus 20 million generated inputs. |
-| 1 to 9. Parsing, type checking, borrow checking, code generation, the standard library, real projects, speed | Not started. |
+| 1. First native programs | Half done. `grapsus check` parses and type-checks a small subset and gives the same verdict as `rustc` on 557 test programs. There is no code generator yet. |
+| 2 to 9. More of the language, borrow checking, the standard library, real projects, speed | Not started. |
 
-No rule of the language is enforced yet, because nothing past the lexer exists.
+### What `grapsus check` accepts
+
+Edition 2024 programs that are `#![no_std]` and `#![no_main]`, made of functions over the integer
+types up to 64 bits, `bool`, `()` and `!`, with arithmetic, comparison and logical operators,
+casts, `let`, assignment, blocks, `if`, `while`, `loop`, `break`, `continue`, `return`, calls, and
+C functions declared in `unsafe extern "C"` blocks. Everything else is refused with a message
+that says it is not supported yet, which is a different message from the one for a program that
+is wrong.
+
+Rules enforced for that subset: names resolve, types match, integer literals fit their type,
+`unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop.
+
+Rules **not** enforced yet, so Grapsus accepts some programs `rustc` rejects:
+
+- Assigning to a variable that was not declared `mut`.
+- The lints that `rustc` treats as errors for arithmetic certain to fail, such as `255u8 + 1`
+  or `1 / 0`.
+
+Both are in the test suite as known gaps, so they cannot be forgotten.
 
 Also here: how long the regular Rust compiler takes on the first target project and what
 compiling it requires ([docs/baseline-hush.md](docs/baseline-hush.md)), and a record of what was
@@ -50,7 +69,7 @@ You need [rustup](https://rustup.rs). It installs the compiler pinned in `rust-t
 
 ```sh
 cargo build
-cargo run -- --version
+cargo run -- check --edition 2024 program.rs
 ```
 
 ## Contributing

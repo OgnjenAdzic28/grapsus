@@ -1,6 +1,6 @@
 [package]
 name = "grapsus"
-description = "A Rust compiler built for sub-second rebuilds. Early: it does not compile anything yet."
+description = "A Rust compiler built for sub-second rebuilds. Early: it checks a small subset and compiles nothing yet."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,6 +12,10 @@ keywords = ["compiler", "rust", "incremental", "build"]
 categories = ["compilers", "development-tools"]
 # Nothing is published until the compiler does something useful.
 publish = false
+
+[dependencies]
+grapsus-sema = { path = "../grapsus-sema" }
+grapsus-syntax = { path = "../grapsus-syntax" }
 
 [lints]
 workspace = true
