@@ -147,3 +147,38 @@ construct is called done, probe its corners against rustc first and write the ch
   overwrite a file or follow a link there. It now creates a uniquely named file and fails if
   anything is already there.
 - Options may come in any order again (`grapsus check file.rs --edition 2024`).
+
+## 2026-12-12: the lexer does not match rustc 1.100
+
+A second review of the lexer PR (three independent reviewers, findings rerun against the real
+`rustc` 1.100.1) showed that rung 0 was claimed too early. The lexer matches its reference
+exactly, but the reference is the wrong one.
+
+- **The reference is newer than the target.** `ra-ap-rustc_lexer` 0.189.0 is published from
+  `rustc`'s main branch. I wrote that it differed from 1.100 only in `k#name`. It differs in at
+  least three more ways, and my test could not see them because both sides read the same text.
+- **Unicode version.** Grapsus uses Unicode 18 tables (`unicode-ident` 1.0.27,
+  `unicode-properties` 0.1.5); 1.100 ships Unicode 17. 12,823 characters start an identifier
+  here and not there. `let a\u{558} = 1;` is one identifier to Grapsus and an error to 1.100.
+  Grapsus accepts programs `rustc` rejects, which is the failure this project must not have.
+  The reference crate pins the newer tables, so Grapsus's own dependency cannot simply be
+  lowered.
+- **Emoji in lifetimes and character literals** follow the newer rules: `'a\u{1f980}`,
+  `'\u{1f980}>` and `'a\u{a9}'` lex differently in 1.100. Two of the three "mistakes the
+  comparison caught" that I listed in the PR moved Grapsus away from 1.100. 764 of the 300,000
+  generated inputs differ from the real 1.100.0 lexer.
+- **Frontmatter** (a `---` block at the top of a file) is not lexed, and the test always tells
+  the reference not to allow it, so 30 of the 34 files in `rustc`'s `tests/ui/frontmatter`
+  passed while lexing differently from `rustc`.
+- Fixed now: the corpus walk skipped every directory named `target`, which hid 4 of the 3,004
+  standard library files (they lex the same). And `scripts/corpus` fetched 1.100.0 while the
+  toolchain pin is 1.100.1; it now reads the pin. The corpus is 35,285 files.
+- **Open, for the owner:** pin the reference to the 1.100.1 `rustc_lexer` source on Unicode 17
+  (a reviewer vendored a working copy) or retarget at the newer lexer on purpose; and whether
+  frontmatter becomes a token or a clear "not supported" error.
+- What held up: about 30 million fuzzed inputs with no panic and no gap in coverage, and raw
+  strings, comments, number suffixes, the shebang and `k#` all match 1.100.
+
+Why it happened: I picked a reference by convenience and checked one difference by hand. A
+reference has to be the thing itself, at the pinned version, or its differences have to be
+measured, not assumed. The parser and checker tests do use the real pinned `rustc`.

@@ -11,8 +11,12 @@
 //! - [`TokenKind::GuardedStringPrefix`], which is an error from edition 2024 and plain `#`
 //!   tokens before it.
 //!
-//! The token boundaries and classifications match `rustc`'s lexer. The tests compare the two on
-//! real source, on hand-picked edge cases and on generated input.
+//! The token boundaries and classifications match the published `ra-ap-rustc_lexer` 0.189.0,
+//! which the tests compare against on real source, hand-picked edge cases and generated input.
+//! That is not the lexer of `rustc` 1.100, the compiler Grapsus targets. Known differences from
+//! 1.100: the Unicode tables here are version 18 where 1.100 has 17, so some identifiers are
+//! accepted that 1.100 rejects; emoji in lifetimes and character literals follow the newer
+//! rules; and frontmatter is not lexed. `docs/journal.md` has the details and the open decision.
 
 use unicode_properties::UnicodeEmoji;
 

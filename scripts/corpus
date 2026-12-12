@@ -14,7 +14,10 @@
 #   GRAPSUS_CORPUS=<dir> scripts/quiet cargo test -p grapsus-syntax --release
 set -eu
 
-RUST_VERSION=1.100.0
+# The toolchain this repository pins, so the source fetched is the source of the compiler the
+# tests run.
+RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$(dirname "$0")/../rust-toolchain.toml")
+[ -n "$RUST_VERSION" ] || { echo "scripts/corpus: no channel in rust-toolchain.toml" >&2; exit 1; }
 HUSH_REPO=https://github.com/OgnjenAdzic28/hush
 HUSH_COMMIT=5f1d867
 

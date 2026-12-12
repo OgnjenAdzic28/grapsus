@@ -11,7 +11,7 @@ The work is a ladder of ten rungs, from lexing to building large projects
 
 | Rung | State |
 |---|---|
-| 0. Lexing | Done. Grapsus splits source into the same tokens as `rustc`'s lexer on every file tried: the standard library, the first target project with all its dependencies, and `rustc`'s own tests (35,279 files), plus 20 million generated inputs. |
+| 0. Lexing | **Not done, though I said it was.** Grapsus's lexer matches a published copy of `rustc`'s lexer on 35,285 real files and 20 million generated inputs. That copy is newer than the `rustc` 1.100 Grapsus targets, and the two differ: Grapsus accepts some identifiers 1.100 rejects (it uses Unicode 18 tables, 1.100 uses Unicode 17), treats emoji in lifetimes and character literals differently, and does not lex frontmatter. Which lexer to match is an open decision. |
 | 1. First native programs | Done, for arm64 macOS. `grapsus build` turns programs in the subset below into executables. On 86 programs written to probe specific behavior and 1,000 generated ones, the executable prints the same and exits the same as the one `rustc` builds. |
 | 2 to 9. Structs, enums, references, borrow checking, traits, the standard library, real projects, speed | Not started. |
 
