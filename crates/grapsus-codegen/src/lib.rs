@@ -5,6 +5,7 @@
 
 mod arm64;
 mod macho;
+mod slots;
 
 pub use arm64::TooLarge;
 
