@@ -23,6 +23,9 @@ const PRELUDE: &str = r#"#![no_std]
 #![no_main]
 unsafe extern "C" {
     fn putchar(c: i32) -> i32;
+    // `fflush(NULL)` flushes every stream. The parameter is a pointer in C; a pointer-sized
+    // integer is passed the same way, and the subset has no pointers.
+    fn fflush(stream: usize) -> i32;
     fn exit(code: i32) -> !;
     safe fn abs(x: i32) -> i32;
 }
@@ -30,28 +33,34 @@ unsafe extern "C" {
 fn panic(_: &core::panic::PanicInfo) -> ! {
     unsafe { exit(101) }
 }
+// Prints one character and pushes it out at once. The C library holds output back when it goes
+// to a pipe, and a program that crashes loses what was held. The test has to see it.
+fn out(c: i32) {
+    unsafe { putchar(c) };
+    unsafe { fflush(0) };
+}
 fn digits(n: u64) {
     if n >= 10 {
         digits(n / 10);
     }
-    unsafe { putchar(48 + (n % 10) as i32) };
+    out(48 + (n % 10) as i32);
 }
 fn show(n: i64) {
     if n < 0 {
-        unsafe { putchar(45) };
+        out(45);
         digits(!(n as u64) + 1);
     } else {
         digits(n as u64);
     }
-    unsafe { putchar(10) };
+    out(10);
 }
 fn show_u(n: u64) {
     digits(n);
-    unsafe { putchar(10) };
+    out(10);
 }
 fn show_b(b: bool) {
-    unsafe { putchar(if b { 116 } else { 102 }) };
-    unsafe { putchar(10) };
+    out(if b { 116 } else { 102 });
+    out(10);
 }
 fn i8_(x: i8) -> i8 { x }
 fn i16_(x: i16) -> i16 { x }
@@ -547,18 +556,32 @@ fn generated(count: usize) -> Vec<String> {
 /// How a program ended and what it printed.
 #[derive(Debug, PartialEq, Eq)]
 struct Outcome {
-    /// The exit status, or `None` if a signal ended it.
+    /// The exit status, if the program exited.
     status: Option<i32>,
+    /// The signal that ended it, if one did. A stack overflow and a trap are different signals,
+    /// and must not compare equal just because neither is an exit status.
+    signal: Option<i32>,
     stdout: Vec<u8>,
 }
 
 fn run(executable: &Path) -> Result<Outcome, String> {
-    let mut child = Command::new(executable)
+    run_command(Command::new(executable))
+}
+
+fn run_command(mut command: Command) -> Result<Outcome, String> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|error| format!("cannot start {}: {error}", executable.display()))?;
+        .map_err(|error| format!("cannot start {:?}: {error}", command.get_program()))?;
+    // Output is read while the program runs. Reading only after it exits would leave a program
+    // that prints more than a pipe holds waiting forever for room.
+    let mut pipe = child.stdout.take().expect("stdout was piped");
+    let reader = std::thread::spawn(move || {
+        let mut stdout = Vec::new();
+        std::io::Read::read_to_end(&mut pipe, &mut stdout).map(|_| stdout)
+    });
     // The programs here finish at once. One that does not is a bug, not something to wait on.
     let deadline = Instant::now() + Duration::from_secs(20);
     let status = loop {
@@ -566,16 +589,22 @@ fn run(executable: &Path) -> Result<Outcome, String> {
             Some(status) => break status,
             None if Instant::now() > deadline => {
                 let _ = child.kill();
-                return Err(format!("{} did not finish in 20 seconds", executable.display()));
+                let _ = child.wait();
+                return Err(format!(
+                    "{:?} did not finish in 20 seconds",
+                    command.get_program()
+                ));
             }
             None => std::thread::sleep(Duration::from_millis(2)),
         }
     };
-    let mut stdout = Vec::new();
-    std::io::Read::read_to_end(&mut child.stdout.take().expect("stdout was piped"), &mut stdout)
+    let stdout = reader
+        .join()
+        .expect("the reader does not panic")
         .map_err(|error| error.to_string())?;
     Ok(Outcome {
         status: status.code(),
+        signal: std::os::unix::process::ExitStatusExt::signal(&status),
         stdout,
     })
 }
@@ -629,10 +658,12 @@ fn compare(dir: &Path, index: usize, src: &str) -> Result<Outcome, String> {
     let (expected, actual) = (run(&by_rustc)?, run(&by_grapsus)?);
     if expected != actual {
         return Err(format!(
-            "rustc's build: exit {:?}, printed {:?}\ngrapsus's build: exit {:?}, printed {:?}",
+            "rustc's build: exit {:?}, signal {:?}, printed {:?}\ngrapsus's build: exit {:?}, signal {:?}, printed {:?}",
             expected.status,
+            expected.signal,
             String::from_utf8_lossy(&expected.stdout),
             actual.status,
+            actual.signal,
             String::from_utf8_lossy(&actual.stdout),
         ));
     }
@@ -698,4 +729,44 @@ fn generated_programs_behave_as_rustc_builds_them() {
         count.parse().expect("GRAPSUS_RUN_CASES must be a number")
     });
     compare_all("generated", &generated(count));
+}
+
+/// The comparison itself: two programs that print different things and die of different signals
+/// are different, and nothing printed before the crash is lost. This is what a build that
+/// crashes where `rustc`'s does not would look like.
+#[test]
+fn crashes_are_told_apart() {
+    let shell = |script: &str| {
+        let mut command = Command::new("sh");
+        command.args(["-c", script]);
+        run_command(command).unwrap()
+    };
+    let segv = shell("printf 1; kill -SEGV $$");
+    let trap = shell("printf 99; kill -TRAP $$");
+    assert_eq!(
+        segv,
+        Outcome {
+            status: None,
+            signal: Some(11),
+            stdout: b"1".to_vec()
+        }
+    );
+    assert_eq!(
+        trap,
+        Outcome {
+            status: None,
+            signal: Some(5),
+            stdout: b"99".to_vec()
+        }
+    );
+    assert_ne!(segv, trap);
+}
+
+/// A program may print more than a pipe holds (64 KiB here) without the test stalling.
+#[test]
+fn large_output_is_read_while_the_program_runs() {
+    let mut command = Command::new("sh");
+    command.args(["-c", "head -c 300000 /dev/zero"]);
+    let outcome = run_command(command).unwrap();
+    assert_eq!((outcome.status, outcome.stdout.len()), (Some(0), 300_000));
 }

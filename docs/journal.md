@@ -182,3 +182,18 @@ exactly, but the reference is the wrong one.
 Why it happened: I picked a reference by convenience and checked one difference by hand. A
 reference has to be the thing itself, at the pinned version, or its differences have to be
 measured, not assumed. The parser and checker tests do use the real pinned `rustc`.
+
+## 2026-12-12: second review of the code generator
+
+Three independent reviewers found no wrong arithmetic. They did find that the behaviour test was
+weaker than I described, and one real difference from rustc.
+
+- **The test could not tell crashes apart.** It compared the exit status, which is absent for
+  every signal, so a stack overflow and a trap looked the same. And output printed before a
+  crash was lost in the C library's buffer. Fixed: the signal is compared, and the test
+  programs flush after every character. The test also read output only after exit, so a program
+  printing more than a pipe holds would have stalled; it now reads while the program runs.
+- **Still open at the time of writing:** Grapsus's programs run out of stack far sooner than
+  rustc's, because every temporary has a stack slot of its own (next change); `-o` naming the
+  input file overwrites the source; and refusing a function with tens of thousands of variables
+  takes time that grows with the square of their number.
