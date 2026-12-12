@@ -6,9 +6,10 @@ A Rust compiler built for sub-second rebuilds.
 numbers to show. I will not claim any until they can be reproduced by someone else.
 
 What exists so far is the measurement of what there is to beat: how long the regular Rust compiler
-takes on the first target project, and what compiling that project requires. See
-[docs/baseline-hush.md](docs/baseline-hush.md). [docs/journal.md](docs/journal.md) records what was
-decided, measured and tried.
+takes on the first target project, and what compiling that project requires
+([docs/baseline-hush.md](docs/baseline-hush.md)), and the decisions about how Grapsus is built,
+with the ladder of steps it has to climb ([docs/design.md](docs/design.md)).
+[docs/journal.md](docs/journal.md) records what was measured and tried.
 
 ## Why
 

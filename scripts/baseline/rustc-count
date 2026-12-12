@@ -13,8 +13,14 @@ for arg in "$@"; do
   [ "$prev" = --crate-name ] && crate=$arg
   prev=$arg
 done
-if [ "$(uname)" != Darwin ] || [ "$crate" = - ] || [ "$crate" = ___ ]; then
+if [ "$crate" = - ] || [ "$crate" = ___ ]; then
   exec "$rustc" "$@"
+fi
+if [ "$(uname)" != Darwin ]; then
+  "$rustc" "$@"
+  status=$?
+  printf '%s\t0\t0\t0\n' "$crate" >> "$GRAPSUS_COUNT_LOG"
+  exit $status
 fi
 stats=$(mktemp)
 /usr/bin/time -l -o "$stats" "$rustc" "$@"
