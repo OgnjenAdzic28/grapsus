@@ -289,3 +289,16 @@ and `mut` programs. Two findings blocked the merge; both are fixed, with most of
 - Lesson, second time in this project: a test that passes on its first run has to be shown to
   fail. I planted bugs in the compiler for #28 but never one the generated struct code alone
   would have to catch.
+
+## 2026-12-12: matching enums with unit variants
+
+I started with nonempty enums whose variants carry no data. The checker keeps each enum
+distinct. Lowering uses a u32 tag in declaration order and evaluates the input once. The
+last arm needs no comparison because the checker requires full coverage and refuses
+redundant arms. Payloads will need separate rules for bindings and partial moves.
+
+I probed rustc 1.100.1 with a moved variable. Matching it against just a wildcard works,
+as does naming the only variant of a one-variant enum. Choosing between two variants reads
+the tag and fails after a move. A call used as the input still runs even for a wildcard.
+I also checked E0170 with parameters and local bindings. An immutable binding named for
+a variant of its own enum fails, while a mutable one works.

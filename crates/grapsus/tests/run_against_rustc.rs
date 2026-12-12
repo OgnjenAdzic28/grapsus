@@ -377,6 +377,23 @@ fn written() -> Vec<String> {
     // Structs. Each is taken apart into its scalar fields, so these check that every field
     // lands in the right place on the way in and out of variables, calls, branches and loops,
     // in the order rustc evaluates them.
+    let enums = "enum E { A, B, C }
+        struct Holder { e:E }
+        fn pick(n:i32)->E { show(n as i64); if n==0 { E::A } else if n==1 { E::B } else { E::C } }
+        fn score(e:E)->i32 { match e { E::B=>20, E::C=>return 30, E::A=>10 } }";
+    add(
+        enums,
+        "let mut i=0; while i<3 { let e=pick(i); show(match e { E::C=>99,_=>11 }); show(score(e) as i64); i+=1; } 0",
+    );
+    add(
+        enums,
+        "let h=Holder{e:pick(1)}; let e=match h.e { E::A=>E::C,_=>E::A }; show(score(e) as i64); match h.e { E::B=>7,_=>0 }",
+    );
+    add(
+        enums,
+        "match pick(2) { E::A=>1,E::B=>2,_=>match pick(0) { E::A=>3,_=>4 } }",
+    );
+    add(enums, "match pick(1) { _=>42 }");
     let structs = "struct P { x: i32, y: i32 }
          struct Mixed { a: i8, b: u16, c: bool, d: i64, e: u8, f: i32, g: u64, h: bool }
          struct In { a: i16, b: u8 }

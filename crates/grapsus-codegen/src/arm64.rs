@@ -272,7 +272,7 @@ impl FunctionCode<'_> {
             // Grapsus's own operations never leave anything else there, so this only matters
             // for what a foreign function returns.
             Ty::Bool => IntTy::U8,
-            Ty::Unit | Ty::Never | Ty::Struct(_) => return,
+            Ty::Unit | Ty::Never | Ty::Struct(_) | Ty::Enum(_) => return,
         };
         match int {
             IntTy::I8 => self.emit(0x9340_1C00 | (r << 5) | r),  // sxtb

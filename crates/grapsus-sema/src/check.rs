@@ -90,10 +90,39 @@ pub struct Program<'a> {
     names: Vec<Option<Res>>,
     bindings: HashMap<u32, LocalId>,
     negated_literals: HashSet<ExprId>,
-    struct_by_name: HashMap<&'a str, StructId>,
+    types_by_name: HashMap<&'a str, Ty>,
 }
 
 impl Program<'_> {
+    pub fn variants(&self, index: usize) -> &[Ident] {
+        let Item::Enum { variants, .. } = &self.ast.items[index] else {
+            unreachable!()
+        };
+        variants
+    }
+
+    pub fn variant_index(&self, index: usize, variant: Ident) -> Option<usize> {
+        self.variants(index)
+            .iter()
+            .position(|v| v.span.text(self.src) == variant.span.text(self.src))
+    }
+
+    fn variant(&self, name: Ident, variant: Ident) -> Checked<usize> {
+        let Some(&Ty::Enum(index)) = self.types_by_name.get(name.span.text(self.src)) else {
+            return Err(Diagnostic::unsupported(
+                name.span,
+                "paths other than local enum variants",
+            ));
+        };
+        if self.variant_index(index, variant).is_none() {
+            return Err(Diagnostic::unsupported(
+                variant.span,
+                "associated items other than declared variants",
+            ));
+        }
+        Ok(index)
+    }
+
     /// The position of a field among its struct's declared fields.
     pub fn field_index(&self, id: StructId, field: Ident) -> usize {
         let name = field.span.text(self.src);
@@ -108,6 +137,12 @@ impl Program<'_> {
     pub fn ty_name(&self, ty: Ty) -> String {
         match ty {
             Ty::Struct(id) => self.structs[id.0 as usize].name.span.text(self.src).to_string(),
+            Ty::Enum(index) => {
+                let Item::Enum { name, .. } = &self.ast.items[index] else {
+                    unreachable!()
+                };
+                name.span.text(self.src).to_string()
+            }
             other => other.to_string(),
         }
     }
@@ -197,8 +232,8 @@ pub fn check<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
 
 fn check_program<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
     check_crate_attrs(ast)?;
-    let (structs, struct_by_name) = check_structs(src, ast)?;
-    let types = &struct_by_name;
+    let (structs, types_by_name) = check_types(src, ast)?;
+    let types = &types_by_name;
 
     let mut fns = Vec::new();
     let mut by_name: HashMap<&str, FnId> = HashMap::new();
@@ -221,7 +256,7 @@ fn check_program<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
                     declare(foreign_fn_signature(src, types, foreign)?, &mut fns)?;
                 }
             }
-            Item::Struct(_) => {}
+            Item::Struct(_) | Item::Enum { .. } => {}
         }
     }
 
@@ -262,7 +297,7 @@ fn check_program<'a>(src: &'a str, ast: &'a Ast) -> Checked<Program<'a>> {
         names: vec![None; ast.exprs.len()],
         bindings: HashMap::new(),
         negated_literals: HashSet::new(),
-        struct_by_name,
+        types_by_name,
     };
     for id in 0..program.fns.len() {
         if let FnKind::Local { item, .. } = program.fns[id].kind {
@@ -308,11 +343,11 @@ fn check_crate_attrs(ast: &Ast) -> Checked<()> {
     Ok(())
 }
 
-type StructNames<'a> = HashMap<&'a str, StructId>;
+type TypeNames<'a> = HashMap<&'a str, Ty>;
 
 /// Checks the struct definitions: names are unique, fields are unique and of known types, and no
 /// struct contains itself, which would make it infinitely large.
-fn check_structs<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, StructNames<'a>)> {
+fn check_types<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, TypeNames<'a>)> {
     let items: Vec<&StructItem> = ast
         .items
         .iter()
@@ -321,7 +356,28 @@ fn check_structs<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, Str
             _ => None,
         })
         .collect();
-    let mut names = StructNames::new();
+    let mut names = TypeNames::new();
+    for (index, item) in ast.items.iter().enumerate() {
+        let Item::Enum { name, variants } = item else {
+            continue;
+        };
+        let text = name.span.text(src);
+        if IntTy::from_name(text).is_some() || matches!(text, "bool" | "char" | "str" | "i128" | "u128") {
+            return Err(Diagnostic::unsupported(
+                name.span,
+                "an enum named like a built-in type",
+            ));
+        }
+        if names.insert(text, Ty::Enum(index)).is_some() {
+            return Err(Diagnostic::invalid(name.span, "duplicate type name"));
+        }
+        let mut seen = HashSet::new();
+        for variant in variants {
+            if !seen.insert(variant.span.text(src)) {
+                return Err(Diagnostic::invalid(variant.span, "duplicate enum variant"));
+            }
+        }
+    }
     for (index, item) in items.iter().enumerate() {
         let name = item.name.span.text(src);
         if IntTy::from_name(name).is_some() || matches!(name, "bool" | "char" | "str" | "i128" | "u128") {
@@ -330,7 +386,7 @@ fn check_structs<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, Str
                 "a struct named like a built-in type",
             ));
         }
-        if names.insert(name, StructId(index as u32)).is_some() {
+        if names.insert(name, Ty::Struct(StructId(index as u32))).is_some() {
             return Err(Diagnostic::invalid(
                 item.name.span,
                 format!("the name `{name}` is defined multiple times"),
@@ -413,7 +469,7 @@ fn check_structs<'a>(src: &'a str, ast: &'a Ast) -> Checked<(Vec<StructDef>, Str
     Ok((structs, names))
 }
 
-fn resolve_ty(src: &str, structs: &StructNames<'_>, ty: &Type) -> Checked<Ty> {
+fn resolve_ty(src: &str, structs: &TypeNames<'_>, ty: &Type) -> Checked<Ty> {
     match &ty.kind {
         TypeKind::Unit => Ok(Ty::Unit),
         TypeKind::Never => Ok(Ty::Never),
@@ -424,7 +480,7 @@ fn resolve_ty(src: &str, structs: &StructNames<'_>, ty: &Type) -> Checked<Ty> {
             };
             let name = name.span.text(src);
             if let Some(&id) = structs.get(name) {
-                return Ok(Ty::Struct(id));
+                return Ok(id);
             }
             if let Some(int) = IntTy::from_name(name) {
                 return Ok(Ty::Int(int));
@@ -454,7 +510,7 @@ fn resolve_ty(src: &str, structs: &StructNames<'_>, ty: &Type) -> Checked<Ty> {
 /// yet: how a struct is passed in C is a calling convention of its own.
 fn signature_types(
     src: &str,
-    structs: &StructNames<'_>,
+    structs: &TypeNames<'_>,
     params: &[Param],
     ret: &Option<Type>,
     c_abi: bool,
@@ -477,10 +533,10 @@ fn signature_types(
             ));
         }
         let ty = resolve_ty(src, structs, &param.ty)?;
-        if c_abi && matches!(ty, Ty::Struct(_)) {
+        if c_abi && matches!(ty, Ty::Struct(_) | Ty::Enum(_)) {
             return Err(Diagnostic::unsupported(
                 param.ty.span,
-                "passing a struct to or from a C function",
+                "passing a struct or enum to or from a C function",
             ));
         }
         if ty == Ty::Never {
@@ -493,17 +549,17 @@ fn signature_types(
         Some(ty) => resolve_ty(src, structs, ty)?,
         None => Ty::Unit,
     };
-    if c_abi && matches!(ret, Ty::Struct(_)) {
+    if c_abi && matches!(ret, Ty::Struct(_) | Ty::Enum(_)) {
         let span = ret_ty.as_ref().map_or(Span::new(0, 0), |ty| ty.span);
         return Err(Diagnostic::unsupported(
             span,
-            "passing a struct to or from a C function",
+            "passing a struct or enum to or from a C function",
         ));
     }
     Ok((types, ret))
 }
 
-fn local_fn_signature(src: &str, structs: &StructNames<'_>, index: usize, item: &FnItem) -> Checked<FnDef> {
+fn local_fn_signature(src: &str, structs: &TypeNames<'_>, index: usize, item: &FnItem) -> Checked<FnDef> {
     let (mut no_mangle, mut handler) = (false, false);
     for attr in &item.attrs {
         match attr.tokens.as_str() {
@@ -608,7 +664,7 @@ fn local_fn_signature(src: &str, structs: &StructNames<'_>, index: usize, item: 
     })
 }
 
-fn foreign_fn_signature(src: &str, structs: &StructNames<'_>, foreign: &ForeignFn) -> Checked<FnDef> {
+fn foreign_fn_signature(src: &str, structs: &TypeNames<'_>, foreign: &ForeignFn) -> Checked<FnDef> {
     let (params, ret) = signature_types(src, structs, &foreign.params, &foreign.ret, true, true)?;
     Ok(FnDef {
         name: foreign.name,
@@ -749,6 +805,18 @@ impl<'p, 'a> FnChecker<'p, 'a> {
         self.coerce(body_ty, ret, blame)?;
 
         self.finish()?;
+        // E0170 applies to immutable bindings, including function parameters.
+        for &(name, mutable, ty) in &self.locals {
+            if !mutable
+                && let Ty::Enum(index) = self.final_ty(ty)
+                && self.program.variant_index(index, name).is_some()
+            {
+                return Err(Diagnostic::invalid(
+                    name.span,
+                    "binding has the same name as an enum variant",
+                ));
+            }
+        }
         let locals = self
             .locals
             .iter()
@@ -787,6 +855,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 Deferred::Cast { span, from, to } => {
                     let from = self.final_ty(from);
                     let allowed = match (from, to) {
+                        (Ty::Enum(_), Ty::Int(_)) => return Err(Diagnostic::unsupported(span, "enum casts")),
                         (Ty::Int(_) | Ty::Bool, Ty::Int(_)) | (Ty::Bool, Ty::Bool) => true,
                         (Ty::Never, _) => {
                             return Err(Diagnostic::unsupported(span, "casting an expression of type `!`"));
@@ -977,7 +1046,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 let ty = match ty {
                     Some(annotation) => {
                         let annotated =
-                            Infer::Known(resolve_ty(self.src(), &self.program.struct_by_name, annotation)?);
+                            Infer::Known(resolve_ty(self.src(), &self.program.types_by_name, annotation)?);
                         self.coerce(init_ty, annotated, self.ast().expr(*init).span)?;
                         annotated
                     }
@@ -1173,7 +1242,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 Ok(UNIT)
             }
             ExprKind::Cast(inner, ty) => {
-                let to = resolve_ty(self.src(), &self.program.struct_by_name, ty)?;
+                let to = resolve_ty(self.src(), &self.program.types_by_name, ty)?;
                 let target = match to {
                     Ty::Int(int) => Some(int),
                     _ => None,
@@ -1189,6 +1258,55 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                 let ty = self.block_hinted(*block, hint);
                 self.unsafe_depth -= 1;
                 ty
+            }
+            ExprKind::Variant(name, variant) => {
+                Ok(Infer::Known(Ty::Enum(self.program.variant(*name, *variant)?)))
+            }
+            ExprKind::Match(value, arms) => {
+                let input = self.expr(*value)?;
+                let Infer::Known(Ty::Enum(index)) = self.resolve(input) else {
+                    return Err(Diagnostic::unsupported(span, "matching values other than enums"));
+                };
+                let input_diverges = self.diverges;
+                let mut all_diverge = true;
+                let mut result = NEVER;
+                let mut seen = HashSet::new();
+                let mut wildcard = false;
+                for arm in arms {
+                    let site = self.ast().expr(arm.body).span;
+                    if wildcard || seen.len() == self.program.variants(index).len() {
+                        return Err(Diagnostic::unsupported(site, "unreachable match arms"));
+                    }
+                    if let Some((name, variant)) = arm.pattern {
+                        if self.program.variant(name, variant)? != index {
+                            return Err(Diagnostic::invalid(
+                                name.span,
+                                "pattern belongs to a different enum",
+                            ));
+                        }
+                        if !seen.insert(variant.span.text(self.src())) {
+                            return Err(Diagnostic::unsupported(variant.span, "repeated match patterns"));
+                        }
+                    } else {
+                        wildcard = true;
+                    }
+                    self.diverges = false;
+                    let branch = self.expr(arm.body)?;
+                    all_diverge &= self.diverges;
+                    if self.resolve(result) == NEVER {
+                        result = branch;
+                    } else if self.resolve(branch) != NEVER {
+                        result = self.unify(result, branch, site)?;
+                    }
+                }
+                if !wildcard && seen.len() != self.program.variants(index).len() {
+                    return Err(Diagnostic::invalid(
+                        span,
+                        "non-exhaustive match: missing enum variant",
+                    ));
+                }
+                self.diverges = input_diverges || all_diverge;
+                Ok(result)
             }
             ExprKind::If {
                 cond,
@@ -1342,13 +1460,13 @@ impl<'p, 'a> FnChecker<'p, 'a> {
                     self.describe(base)
                 ),
             )),
-            Infer::Known(Ty::Unit | Ty::Never) => Err(no_field()),
+            Infer::Known(Ty::Unit | Ty::Never | Ty::Enum(_)) => Err(no_field()),
         }
     }
 
     fn struct_literal(&mut self, name: Ident, fields: &'a [FieldInit], span: Span) -> Checked<Infer> {
         let text = name.span.text(self.src());
-        let Some(&id) = self.program.struct_by_name.get(text) else {
+        let Some(&Ty::Struct(id)) = self.program.types_by_name.get(text) else {
             return Err(Diagnostic::invalid(
                 name.span,
                 format!("cannot find struct, variant or union type `{text}` in this scope"),
@@ -1463,8 +1581,9 @@ impl<'p, 'a> FnChecker<'p, 'a> {
             }
             return Err(self.mismatch(lhs, rhs, rhs_span));
         }
-        let is_struct = |checker: &Self, ty| matches!(checker.resolve(ty), Infer::Known(Ty::Struct(_)));
-        if is_struct(self, lhs) || is_struct(self, rhs) {
+        let is_aggregate =
+            |checker: &Self, ty| matches!(checker.resolve(ty), Infer::Known(Ty::Struct(_) | Ty::Enum(_)));
+        if is_aggregate(self, lhs) || is_aggregate(self, rhs) {
             return Err(cannot(self));
         }
         let ty = self.unify(lhs, rhs, rhs_span)?;

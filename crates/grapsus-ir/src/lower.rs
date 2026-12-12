@@ -81,7 +81,7 @@ pub fn lower(checked: &Checked<'_>) -> Result<Program, Diagnostic> {
 fn check_struct_sizes(checked: &Checked<'_>) -> Result<(), Diagnostic> {
     fn count(checked: &Checked<'_>, ty: Ty, memo: &mut Vec<Option<u64>>) -> u64 {
         match ty {
-            Ty::Int(_) | Ty::Bool => 1,
+            Ty::Int(_) | Ty::Bool | Ty::Enum(_) => 1,
             Ty::Unit | Ty::Never => 0,
             Ty::Struct(id) => {
                 if let Some(known) = memo[id.0 as usize] {
@@ -114,6 +114,7 @@ fn check_struct_sizes(checked: &Checked<'_>) -> Result<(), Diagnostic> {
 fn scalars(checked: &Checked<'_>, ty: Ty) -> Vec<Ty> {
     match ty {
         Ty::Int(_) | Ty::Bool => vec![ty],
+        Ty::Enum(_) => vec![Ty::Int(crate::IntTy::U32)],
         Ty::Unit | Ty::Never => Vec::new(),
         Ty::Struct(id) => checked.structs[id.0 as usize]
             .fields
@@ -322,18 +323,15 @@ impl<'p, 'a> Lowerer<'p, 'a> {
         Err(Diagnostic::invalid(assignment.span, message))
     }
 
-    /// The rule rustc calls E0382: once a struct has been moved out of a variable, the variable
+    /// The rule rustc calls E0382: once a struct or enum has been moved out of a variable, the variable
     /// is not read, moved or assigned in part until it gets a whole new value. A use counts if
     /// the variable *may* have been moved on some path to it. Judged on reachable code only.
     fn check_moves(&self, locals: &[grapsus_sema::Local], reachable: &[bool]) -> Result<(), Diagnostic> {
-        // Only a struct can be moved; everything else is copied. A function without struct
-        // variables has nothing to check.
-        // The analysis tracks only struct variables, numbered densely, so its cost depends on
-        // how many there are and not on how many integers the function has.
+        // Number the non-Copy variables densely so integers add no work per block.
         let mut tracked = vec![None; locals.len()];
         let mut count = 0;
         for (variable, local) in locals.iter().enumerate() {
-            if matches!(local.ty, Ty::Struct(_)) {
+            if matches!(local.ty, Ty::Struct(_) | Ty::Enum(_)) {
                 tracked[variable] = Some(count);
                 count += 1;
             }
@@ -634,8 +632,8 @@ impl<'p, 'a> Lowerer<'p, 'a> {
             ExprKind::Paren(inner) => self.expr(*inner)?,
             ExprKind::Name(_) => match self.checked.name_res(id) {
                 Res::Local(variable) => {
-                    // Using a struct by value moves it; a scalar is copied.
-                    if matches!(ty, Ty::Struct(_)) {
+                    // Structs and enums move even when represented by one scalar.
+                    if matches!(ty, Ty::Struct(_) | Ty::Enum(_)) {
                         self.event(Event::Move(variable, expr.span));
                     }
                     self.variables[variable.0 as usize]
@@ -647,10 +645,10 @@ impl<'p, 'a> Lowerer<'p, 'a> {
             },
             ExprKind::Field(base, field) => match self.place(id) {
                 Some(place) => {
-                    if matches!(place.ty, Ty::Struct(_)) {
+                    if matches!(place.ty, Ty::Struct(_) | Ty::Enum(_)) {
                         return Err(Diagnostic::unsupported(
                             expr.span,
-                            "moving a struct out of a field of a variable",
+                            "moving a non-Copy value out of a field of a variable",
                         ));
                     }
                     self.event(Event::Read(place.variable, expr.span));
@@ -800,6 +798,62 @@ impl<'p, 'a> Lowerer<'p, 'a> {
                 dest.into_iter().map(Operand::Local).collect()
             }
             ExprKind::Block(block) | ExprKind::Unsafe(block) => self.block(*block)?,
+            ExprKind::Variant(_, variant) => {
+                let Ty::Enum(index) = ty else { unreachable!() };
+                vec![Operand::Const(
+                    self.checked.variant_index(index, *variant).unwrap() as u64,
+                )]
+            }
+            ExprKind::Match(input, arms) => {
+                let Ty::Enum(index) = self.ty(*input) else {
+                    unreachable!()
+                };
+                // A place is inspected, never moved. An irrefutable pattern needs no read.
+                let tag = if let Some(place) = self.place(*input) {
+                    if arms.len() > 1 {
+                        self.event(Event::Read(place.variable, self.ast().expr(*input).span));
+                    }
+                    Operand::Local(self.place_locals(&place)[0])
+                } else {
+                    Self::scalar(self.expr(*input)?)
+                };
+                let join = self.new_block();
+                let result = self.new_locals(ty);
+                for (i, arm) in arms.iter().enumerate() {
+                    // Exhaustiveness and the absence of redundant arms make the last arm unconditional.
+                    let next = if i + 1 < arms.len() {
+                        let (_, variant) = arm.pattern.unwrap();
+                        let tag_ty = Ty::Int(crate::IntTy::U32);
+                        let rhs = Operand::Const(self.checked.variant_index(index, variant).unwrap() as u64);
+                        let cond = self.temp(
+                            Ty::Bool,
+                            Rvalue::Binary {
+                                op: BinOp::Eq,
+                                ty: tag_ty,
+                                lhs: tag,
+                                rhs,
+                                rhs_ty: tag_ty,
+                            },
+                        );
+                        let then = self.new_block();
+                        let otherwise = self.new_block();
+                        self.building().term = Some(Term::Branch {
+                            cond,
+                            then,
+                            otherwise,
+                        });
+                        self.current = then;
+                        otherwise
+                    } else {
+                        join
+                    };
+                    let value = self.expr(arm.body)?;
+                    self.assign_value(&result, value);
+                    self.building().term = Some(Term::Goto(join));
+                    self.current = next;
+                }
+                result.into_iter().map(Operand::Local).collect()
+            }
             ExprKind::If {
                 cond,
                 then,
