@@ -119,15 +119,18 @@ fn link(object: &[u8], output: &Path) -> Result<(), String> {
             .map_or(0, |since| since.as_nanos())
     );
     let object_path = output.with_extension(unique);
-    let write = std::fs::OpenOptions::new()
+    let cannot_write = |error: std::io::Error| format!("cannot write {}: {error}", object_path.display());
+    // If this fails, the file at that path is not ours and stays as it is.
+    let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&object_path)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, object));
-    if let Err(error) = write {
+        .map_err(cannot_write)?;
+    if let Err(error) = std::io::Write::write_all(&mut file, object) {
         let _ = std::fs::remove_file(&object_path);
-        return Err(format!("cannot write {}: {error}", object_path.display()));
+        return Err(cannot_write(error));
     }
+    drop(file);
     let result = Command::new("cc")
         .arg(&object_path)
         .arg("-o")
