@@ -13,15 +13,17 @@ The work is a ladder of ten rungs, from lexing to building large projects
 |---|---|
 | 0. Lexing | **Not done, though I said it was.** Grapsus's lexer matches a published copy of `rustc`'s lexer on 35,285 real files and 20 million generated inputs. That copy is newer than the `rustc` 1.100 Grapsus targets, and the two differ: Grapsus accepts some identifiers 1.100 rejects (it uses Unicode 18 tables, 1.100 uses Unicode 17), treats emoji in lifetimes and character literals differently, and does not lex frontmatter. Which lexer to match is an open decision. |
 | 1. First native programs | Done, for arm64 macOS. `grapsus build` turns programs in the subset below into executables. On 86 programs written to probe specific behavior and 1,000 generated ones, the executable prints the same and exits the same as the one `rustc` builds. |
-| 2 to 9. Structs, enums, references, borrow checking, traits, the standard library, real projects, speed | Not started. |
+| 2. Structs, enums, references, borrow checking | Started. Structs with named fields work, with the rule that a moved value is not used again. Enums, `match`, tuples, arrays, references and the borrow checker do not exist yet. |
+| 3 to 9. Traits, generics, the standard library, real projects, speed | Not started. |
 
 ### What Grapsus compiles today
 
 Edition 2024 programs that are `#![no_std]` and `#![no_main]`, made of functions over the integer
 types up to 64 bits, `bool`, `()` and `!`, with arithmetic, comparison and logical operators,
 casts, `let`, assignment, blocks, `if`, `while`, `loop`, `break`, `continue`, `return`, calls, and
-C functions declared in `unsafe extern "C"` blocks. No structs, no references, no strings, no
-standard library: nothing a real program is made of. Everything outside the subset is refused
+C functions declared in `unsafe extern "C"` blocks, and structs with named fields: struct
+literals, field access, field assignment, and structs passed to and returned from functions. No
+enums, no references, no strings, no standard library: still nothing a real program is made of. Everything outside the subset is refused
 with a message that says it is not supported yet, which is a different message from the one for
 a program that is wrong.
 
@@ -29,18 +31,21 @@ Builds are development builds: arithmetic is checked for overflow as `rustc` che
 optimization, and a panic aborts. The generated code is not optimized at all.
 
 Rules enforced for that subset: names resolve, types match, integer literals fit their type,
-`unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop, and a
-variable that is not `mut` is assigned once. On 643 test programs Grapsus accepts and rejects
-exactly what `rustc` does.
+`unsafe` is required to call an unsafe function, `break` and `continue` are inside a loop, a
+variable that is not `mut` is not assigned to again or in part, struct literals name every field
+once, and a struct that has been moved out of a variable is not used again until the variable is
+given a new value. On 771 test programs Grapsus accepts and rejects exactly what `rustc` does.
 
 Refused as not supported yet, though valid: names from the prelude such as `Some` and `drop`,
-and names with characters outside ASCII.
+names with characters outside ASCII, tuple and unit structs, `derive`, moving a struct out of a
+field of a variable, struct update syntax `..`, structs passed to or from C functions, and
+functions whose parameters or result hold more than 8 scalar values.
 
 One rule is **not** enforced, so Grapsus accepts some programs `rustc` rejects: the lints that
 `rustc` treats as errors for arithmetic certain to fail, such as `255u8 + 1` or `1 / 0`. Grapsus
 compiles these and they panic when run. They are in the test suite as known gaps.
 
-There is no borrow checker, because the subset has nothing to borrow.
+There is no borrow checker yet, because the subset has nothing to borrow: references are refused.
 
 Also here: how long the regular Rust compiler takes on the first target project and what
 compiling it requires ([docs/baseline-hush.md](docs/baseline-hush.md)), and a record of what was

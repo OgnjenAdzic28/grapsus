@@ -452,9 +452,17 @@ impl Parser<'_> {
             }
             return Ok(Item::ExternBlock(self.extern_block(start)?));
         }
+        if self.at_word("struct") {
+            if let Some(attr) = attrs.first() {
+                return Err(Diagnostic::unsupported(
+                    attr.span,
+                    "attributes on structs, such as `derive`",
+                ));
+            }
+            return Ok(Item::Struct(self.struct_item(start)?));
+        }
         let unsupported = [
             ("unsafe", "`unsafe` functions, traits and impls"),
-            ("struct", "structs"),
             ("enum", "enums"),
             ("union", "unions"),
             ("use", "`use` declarations"),
@@ -478,6 +486,78 @@ impl Parser<'_> {
             return self.unsupported("macros");
         }
         Err(self.expected("an item"))
+    }
+
+    /// Parses `struct Name { field: Type, ... }`, the cursor at `struct`.
+    fn struct_item(&mut self, start: Span) -> Parsed<StructItem> {
+        self.bump();
+        let name = self.ident()?;
+        if self.at(TokenKind::Lt) {
+            return self.unsupported("generic structs");
+        }
+        if self.at(TokenKind::Semi) {
+            return self.unsupported("unit structs");
+        }
+        if self.at(TokenKind::OpenParen) {
+            return self.unsupported("tuple structs");
+        }
+        if self.at_word("where") {
+            return self.unsupported("`where` clauses");
+        }
+        self.expect(TokenKind::OpenBrace, "`{`")?;
+        let mut fields = Vec::new();
+        while !self.at(TokenKind::CloseBrace) {
+            if self.at(TokenKind::Pound) {
+                return self.unsupported("attributes on fields");
+            }
+            if self.eat_word("pub") && self.at(TokenKind::OpenParen) {
+                return self.unsupported("restricted visibility such as `pub(crate)`");
+            }
+            let field = self.ident()?;
+            self.expect(TokenKind::Colon, "`:`")?;
+            let ty = self.ty()?;
+            fields.push(FieldDef { name: field, ty });
+            if !self.eat(TokenKind::Comma) {
+                break;
+            }
+        }
+        let end = self.expect(TokenKind::CloseBrace, "`,` or `}`")?.span;
+        Ok(StructItem {
+            name,
+            fields,
+            span: start.to(end),
+        })
+    }
+
+    /// Parses the fields of a struct literal, the cursor at `{`.
+    fn struct_literal(&mut self, name: Ident, start: Span) -> Parsed<ExprId> {
+        self.bump();
+        let was_in_condition = std::mem::replace(&mut self.in_condition, false);
+        let mut fields = Vec::new();
+        while !self.at(TokenKind::CloseBrace) {
+            if self.at_joined(&[TokenKind::Dot, TokenKind::Dot]) {
+                return self.unsupported("struct update syntax `..`");
+            }
+            if self.at(TokenKind::Pound) {
+                return self.unsupported("attributes on fields");
+            }
+            if matches!(self.peek().map(|tok| tok.kind), Some(TokenKind::Literal { .. })) {
+                return self.unsupported("numbered fields");
+            }
+            let field = self.ident()?;
+            let value = if self.eat(TokenKind::Colon) {
+                self.expr()?
+            } else {
+                self.push(ExprKind::Name(field), field.span)
+            };
+            fields.push(FieldInit { name: field, value });
+            if !self.eat(TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenKind::CloseBrace, "`,` or `}`")?;
+        self.in_condition = was_in_condition;
+        Ok(self.push(ExprKind::StructLit(name, fields), self.span_from(start)))
     }
 
     /// Parses the optional ABI string after `extern`. Only `"C"`, which is also what a missing
@@ -867,12 +947,16 @@ impl Parser<'_> {
             ExprKind::Unary(_, inner)
             | ExprKind::Cast(inner, _)
             | ExprKind::Paren(inner)
+            | ExprKind::Field(inner, _)
             | ExprKind::Break(Some(inner))
             | ExprKind::Return(Some(inner)) => expr(inner),
             ExprKind::Binary(_, lhs, rhs) | ExprKind::Assign(lhs, rhs) | ExprKind::AssignOp(_, lhs, rhs) => {
                 expr(lhs).max(expr(rhs))
             }
             ExprKind::Call(callee, args) => args.iter().map(expr).fold(expr(callee), u32::max),
+            ExprKind::StructLit(_, fields) => {
+                fields.iter().map(|field| expr(&field.value)).max().unwrap_or(0)
+            }
             ExprKind::Block(body) | ExprKind::Unsafe(body) | ExprKind::Loop { body } => block(body),
             ExprKind::If {
                 cond,
@@ -1143,7 +1227,22 @@ impl Parser<'_> {
                     expr = self.push(ExprKind::Call(expr, args), self.span_from(start));
                 }
                 Some(TokenKind::Dot) if !self.at_joined(&[TokenKind::Dot, TokenKind::Dot]) => {
-                    return self.unsupported("method calls and field access");
+                    self.bump();
+                    let is_word = self.peek().is_some_and(|tok| tok.kind == TokenKind::Ident);
+                    if !is_word {
+                        return self.unsupported("numbered fields and `.await`");
+                    }
+                    let followed_by_call = self
+                        .peek_at(1)
+                        .is_some_and(|tok| tok.kind == TokenKind::OpenParen)
+                        || self
+                            .peek_at(1)
+                            .is_some_and(|tok| tok.kind == TokenKind::Colon && tok.joint);
+                    if followed_by_call || self.at_word("await") {
+                        return self.unsupported("method calls and `.await`");
+                    }
+                    let field = self.ident()?;
+                    expr = self.push(ExprKind::Field(expr, field), self.span_from(start));
                 }
                 Some(TokenKind::OpenBracket) => return self.unsupported("indexing"),
                 Some(TokenKind::Question) => return self.unsupported("the `?` operator"),
@@ -1322,7 +1421,7 @@ impl Parser<'_> {
                     return self.unsupported("macros");
                 }
                 if self.at(TokenKind::OpenBrace) && !self.in_condition {
-                    return self.unsupported("struct literals");
+                    return self.struct_literal(name, start);
                 }
                 Ok(self.push(ExprKind::Name(name), start))
             }
@@ -1410,6 +1509,14 @@ mod tests {
                 format!("{}({})", show(*callee), args.join(", "))
             }
             ExprKind::Paren(inner) => format!("[{}]", show(*inner)),
+            ExprKind::Field(base, field) => format!("{}.{}", show(*base), field.span.text(src)),
+            ExprKind::StructLit(name, fields) => {
+                let fields: Vec<String> = fields
+                    .iter()
+                    .map(|field| format!("{}: {}", field.name.span.text(src), show(field.value)))
+                    .collect();
+                format!("{} {{ {} }}", name.span.text(src), fields.join(", "))
+            }
             ExprKind::Return(Some(value)) => format!("(return {})", show(*value)),
             ExprKind::Break(Some(value)) => format!("(break {})", show(*value)),
             other => format!("{other:?}"),
@@ -1487,6 +1594,43 @@ mod tests {
             "break is inside the loop block"
         );
         assert_eq!(grouped("a || return b"), "(a || (return b))");
+    }
+
+    #[test]
+    fn fields_bind_tighter_than_any_operator() {
+        assert_eq!(grouped("-p.x"), "(-p.x)");
+        assert_eq!(grouped("a.b.c + d.e * f"), "(a.b.c + (d.e * f))");
+        assert_eq!(grouped("f(x).y as u8"), "(f(x).y as u8)");
+        assert_eq!(grouped("(p).x"), "[p].x");
+    }
+
+    #[test]
+    fn a_struct_literal_keeps_its_fields_in_the_order_written() {
+        assert_eq!(grouped("P { y: 1 + 2, x }"), "P { y: (1 + 2), x: x }");
+        assert_eq!(grouped("P { a: Q { b: 1 }, }.a.b"), "P { a: Q { b: 1 } }.a.b");
+    }
+
+    #[test]
+    fn a_brace_after_a_name_in_a_condition_starts_the_body() {
+        let src = "fn f() { if x { 1 } else { 2 }; while y { } }";
+        assert!(parse(src).is_ok());
+        assert_eq!(refusal("fn f() { if P { x: 1 }.x == 1 {} }"), Reason::Invalid);
+        assert!(parse("fn f() { if (P { x: 1 }).x == 1 {} }").is_ok());
+    }
+
+    #[test]
+    fn struct_forms_outside_the_subset_are_refused() {
+        for src in [
+            "struct T(i32);",
+            "struct U;",
+            "struct G<T> { x: T }",
+            "#[derive(Clone)] struct P { x: i32 }",
+            "fn f() { let q = P { ..p }; }",
+            "fn f() { let a = p.0; }",
+            "fn f() { let a = p.len(); }",
+        ] {
+            assert_eq!(refusal(src), Reason::Unsupported, "{src}");
+        }
     }
 
     #[test]

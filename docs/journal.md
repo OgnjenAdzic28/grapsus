@@ -231,3 +231,34 @@ weaker than I described, and one real difference from rustc.
   `grapsus check` (release build, owner's Mac, one run each) for 10,000 / 20,000 / 40,000
   variables: before 568M / 1,879M / 6,930M, after 179M / 303M / 580M.
 - With this, all five findings of the second review of #12 are fixed.
+
+## 2026-12-12: rung 2a, structs and moves
+
+Ognjen said to start rung 2 without waiting on the lexer decisions (#19 stays open). Rung 2 is
+split: 2a structs with move checking, 2b enums and `match`, 2c references and the borrow checker.
+
+- Structs with named fields: literals (fields in any order, shorthand), field access at any
+  depth, field assignment, structs through variables, calls, returns, `if`, `loop` and blocks.
+- Representation: the lowering takes every struct apart into its scalar fields, so a struct
+  variable is one local per scalar and nothing after lowering knows structs exist. Calls pass
+  the scalars in x0 to x7 and return them in x0 to x7, a convention of Grapsus's own; C
+  functions may not take or return structs. More than 8 scalars either way is refused. This will
+  need revisiting when references arrive, because a struct whose field is borrowed has to live in
+  memory in one piece.
+- The move rule (E0382) is judged on the control-flow graph like the `mut` rule: a forward
+  "may have been moved" analysis over reachable blocks. Uses, field reads and field assignments
+  of a maybe-moved variable are errors; a whole assignment gives it its value back.
+- Probed first, 130 programs, before writing the rules. Things rustc taught me: `let _ = p;`
+  does not move `p` but `p;` and `(p);` do; a move in unreachable code is not an error; a struct
+  and a function may share a name; `g(p, { p = q; 0 })` is valid, so arguments must be copied
+  before later arguments run.
+- Not understood, so refused: rustc called `struct P { x: ! }` experimental in one program and
+  accepted it in another that also declared a C function returning `!`. Grapsus refuses fields
+  of type `!` as unsupported.
+- Checks: 771 verdict programs agree with rustc (124 new struct cases). 95 written behaviour
+  programs and 600 generated ones (each with a struct of random field types, built in shuffled
+  order, passed through functions) behave the same. I planted six bugs in struct lowering and the
+  move check, one at a time; all six are caught, one only after I added verdict cases for
+  variables declared inside loops.
+- Every verdict disagreement left is the safe way round: Grapsus says "not supported yet" where
+  rustc reports an error (a method call on a struct, `p.0`, a struct named `i32`).

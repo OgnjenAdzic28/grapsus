@@ -76,6 +76,10 @@ impl IntTy {
     }
 }
 
+/// A struct of the program, by its position in [`crate::Program::structs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StructId(pub u32);
+
 /// The type of an expression in a checked program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Ty {
@@ -84,15 +88,19 @@ pub enum Ty {
     Unit,
     /// `!`: the type of an expression that never produces a value.
     Never,
+    Struct(StructId),
 }
 
+/// Names a type that is not a struct. A struct's name lives in the program, so messages ask the
+/// program for it.
 impl fmt::Display for Ty {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Ty::Int(int) => int.name(),
-            Ty::Bool => "bool",
-            Ty::Unit => "()",
-            Ty::Never => "!",
-        })
+        match self {
+            Ty::Int(int) => f.write_str(int.name()),
+            Ty::Bool => f.write_str("bool"),
+            Ty::Unit => f.write_str("()"),
+            Ty::Never => f.write_str("!"),
+            Ty::Struct(id) => write!(f, "struct #{}", id.0),
+        }
     }
 }

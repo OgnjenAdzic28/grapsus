@@ -4,5 +4,5 @@
 mod check;
 mod ty;
 
-pub use check::{FnDef, FnId, FnKind, Local, LocalId, Program, Res, Role, check};
-pub use ty::{IntTy, Ty};
+pub use check::{FnDef, FnId, FnKind, Local, LocalId, Program, Res, Role, StructDef, check};
+pub use ty::{IntTy, StructId, Ty};

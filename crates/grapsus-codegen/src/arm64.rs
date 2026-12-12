@@ -272,7 +272,7 @@ impl FunctionCode<'_> {
             // Grapsus's own operations never leave anything else there, so this only matters
             // for what a foreign function returns.
             Ty::Bool => IntTy::U8,
-            Ty::Unit | Ty::Never => return,
+            Ty::Unit | Ty::Never | Ty::Struct(_) => return,
         };
         match int {
             IntTy::I8 => self.emit(0x9340_1C00 | (r << 5) | r),  // sxtb
@@ -475,9 +475,11 @@ impl FunctionCode<'_> {
                 self.jump(*then);
                 self.jump(*otherwise);
             }
-            Term::Return(value) => {
-                if *value != Operand::Unit {
-                    self.operand(0, *value);
+            Term::Return(values) => {
+                // Grapsus's own convention for a struct: one register per scalar, x0 to x7, the
+                // way C returns a single integer in x0. C functions never return structs.
+                for (register, value) in values.iter().enumerate() {
+                    self.operand(register as u32, *value);
                 }
                 self.adjust_sp(frame, false);
                 self.emit(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
@@ -493,8 +495,8 @@ impl FunctionCode<'_> {
                     self.operand(register as u32, *arg);
                 }
                 self.call(*callee);
-                if let Some(dest) = dest {
-                    self.mov(LHS, 0);
+                for (register, dest) in dest.iter().enumerate() {
+                    self.mov(LHS, register as u32);
                     self.canonicalize(LHS, self.body.locals[dest.0 as usize]);
                     self.store(LHS, *dest);
                 }
@@ -543,7 +545,7 @@ mod tests {
             },
             Block {
                 stmts: Vec::new(),
-                term: Term::Return(Operand::Unit),
+                term: Term::Return(Vec::new()),
             },
         ];
         Function::Local(Body {
@@ -564,7 +566,7 @@ mod tests {
         let call = |callee| Term::Call {
             callee,
             args: Vec::new(),
-            dest: Some(Local(0)),
+            dest: vec![Local(0)],
             next: Some(BlockId(1)),
         };
         let program = Program {
@@ -595,7 +597,7 @@ mod tests {
             let call = Term::Call {
                 callee: 0,
                 args: Vec::new(),
-                dest: Some(Local(0)),
+                dest: vec![Local(0)],
                 next: Some(BlockId(1)),
             };
             let program = Program {
