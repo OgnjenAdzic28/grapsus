@@ -517,8 +517,11 @@ struct FnChecker<'p, 'a> {
     fn_index: usize,
     vars: Vec<VarState>,
     locals: Vec<(Ident, bool, Infer)>,
-    /// Names in scope, innermost last.
-    scope: Vec<(&'a str, LocalId)>,
+    /// Names in scope, innermost last, so a block can drop the ones it introduced.
+    scope: Vec<&'a str>,
+    /// For each name in scope, the variables it has named, innermost last. Looking a name up is
+    /// then one hash lookup, not a walk over everything in scope.
+    by_scope_name: HashMap<&'a str, Vec<LocalId>>,
     loops: Vec<LoopCtx>,
     /// Types of the expressions of this function, by `ExprId`, until they are final.
     types: HashMap<ExprId, Infer>,
@@ -538,6 +541,7 @@ impl<'p, 'a> FnChecker<'p, 'a> {
             vars: Vec::new(),
             locals: Vec::new(),
             scope: Vec::new(),
+            by_scope_name: HashMap::new(),
             loops: Vec::new(),
             types: HashMap::new(),
             deferred: Vec::new(),
@@ -741,14 +745,16 @@ impl<'p, 'a> FnChecker<'p, 'a> {
         };
         let id = LocalId(self.locals.len() as u32);
         self.locals.push((name, mutable, ty));
-        self.scope.push((name.span.text(self.src()), id));
+        let text = name.span.text(self.src());
+        self.scope.push(text);
+        self.by_scope_name.entry(text).or_default().push(id);
         self.program.bindings.insert(name.span.start, id);
         Some(id)
     }
 
     fn lookup(&self, name: Ident) -> Checked<Res> {
         let text = name.span.text(self.src());
-        if let Some(&(_, local)) = self.scope.iter().rev().find(|(scoped, _)| *scoped == text) {
+        if let Some(&local) = self.by_scope_name.get(text).and_then(|shadowed| shadowed.last()) {
             return Ok(Res::Local(local));
         }
         if let Some(&id) = self.by_name.get(text) {
@@ -786,7 +792,11 @@ impl<'p, 'a> FnChecker<'p, 'a> {
             None if self.diverges => NEVER,
             None => UNIT,
         };
-        self.scope.truncate(scope_len);
+        for name in self.scope.drain(scope_len..) {
+            if let Some(shadowed) = self.by_scope_name.get_mut(name) {
+                shadowed.pop();
+            }
+        }
         Ok(ty)
     }
 

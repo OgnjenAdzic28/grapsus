@@ -79,6 +79,8 @@ struct Lowerer<'p, 'a> {
     locals: Vec<Ty>,
     /// The local that holds each variable of the function, or `None` if its type needs no storage.
     variables: Vec<Option<Local>>,
+    /// Whether each local holds a variable of the program, as opposed to a temporary.
+    is_variable: Vec<bool>,
     blocks: Vec<Building>,
     current: BlockId,
     loops: Vec<LoopTargets>,
@@ -95,6 +97,7 @@ impl<'p, 'a> Lowerer<'p, 'a> {
             fn_index,
             locals: Vec::new(),
             variables: Vec::new(),
+            is_variable: Vec::new(),
             blocks: vec![Building::default()],
             current: BlockId(0),
             loops: Vec::new(),
@@ -122,6 +125,9 @@ impl<'p, 'a> Lowerer<'p, 'a> {
 
         for local in locals {
             let storage = needs_storage(local.ty).then(|| self.new_local(local.ty));
+            if let Some(storage) = storage {
+                self.is_variable[storage.0 as usize] = true;
+            }
             self.variables.push(storage);
         }
         // A parameter bound to `_` still arrives in a register and needs a local to land in.
@@ -200,6 +206,7 @@ impl<'p, 'a> Lowerer<'p, 'a> {
 
     fn new_local(&mut self, ty: Ty) -> Local {
         self.locals.push(ty);
+        self.is_variable.push(false);
         Local(self.locals.len() as u32 - 1)
     }
 
@@ -244,7 +251,7 @@ impl<'p, 'a> Lowerer<'p, 'a> {
     /// the rest of the expression is evaluated: in `x + { x = 5; 1 }` the left `x` is the old one.
     fn snapshot(&mut self, operand: Operand, ty: Ty) -> Operand {
         match operand {
-            Operand::Local(local) if self.variables.contains(&Some(local)) => {
+            Operand::Local(local) if self.is_variable[local.0 as usize] => {
                 self.temp(ty, Rvalue::Use(operand))
             }
             _ => operand,

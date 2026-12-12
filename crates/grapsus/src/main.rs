@@ -82,6 +82,12 @@ fn run(edition: &str, path: &str, output: Option<&str>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if let Some(output) = output
+        && same_file(Path::new(path), Path::new(output))
+    {
+        eprintln!("grapsus: the output {output} is the input file, which would be overwritten");
+        return ExitCode::from(2);
+    }
     let object = match grapsus::compile(&src) {
         Ok(object) => object,
         Err(diagnostic) => {
@@ -101,6 +107,16 @@ fn run(edition: &str, path: &str, output: Option<&str>) -> ExitCode {
                 ExitCode::from(2)
             }
         },
+    }
+}
+
+/// Whether two paths name the same file, through links and different spellings. A path that
+/// does not exist yet is not the same as anything.
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
     }
 }
 
