@@ -17,7 +17,7 @@ unicode-ident = "1"
 [dev-dependencies]
 # rustc's own lexer, published from the rust-lang/rust repository. Used only by tests, as the
 # reference Grapsus's lexer is compared with.
-ra-ap-rustc_lexer = "0.189.0"
+ra-ap-rustc_lexer = "0.190.0"
 
 [lints]
 workspace = true
